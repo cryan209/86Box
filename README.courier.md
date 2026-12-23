@@ -101,7 +101,27 @@ connection.
   correction, enable hardware flow control and use modem extra settings
   `S39=8S54=0S58=1X0`. A standalone internal-strapped firmware control also
   returned 4,700/4,699 exact bytes at V.90 52k. This proves initial carrier
-  and bounded end-to-end IP traffic, not sustained throughput or V.92.
+  and bounded end-to-end IP traffic, not V.92.
+- Windows 95 subsequently downloaded two deterministic, incompressible files
+  from an isolated HTTP server through the same V.90/LAPM digital answerer,
+  with the guest NIC disabled. Native 32-bit Winsock code compiled for the
+  i486 wrote both files to the guest FAT filesystem; the saved contents were
+  read back and matched the server originals byte-for-byte (SHA-256 verified).
+  The guest UART was set to 115,200 bps, 8N1, hardware flow control; DUN's
+  connection timeout was 180 seconds, allowing for the full carrier training.
+  The PPP server negotiated an MRU of 1,500 and the local TCP relay allowed
+  an 8 KiB window. On one fresh 52,000/31,200 bps V.90 call:
+
+  | Payload | Guest elapsed | Application throughput | Integrity |
+  | --- | ---: | ---: | --- |
+  | 16,384 bytes | 7.167 s | 18.3 kbit/s | exact |
+  | 65,536 bytes | 28.376 s | 18.5 kbit/s | exact |
+
+  Both TCP connections closed normally; PPP recorded 88 transmitted and 84
+  received frames with zero FCS errors. This verifies guest-originated HTTP
+  downloads using the real firmware modulation path, not a virtual Ethernet
+  shortcut. The achieved TCP rate is below the negotiated modem line rate;
+  throughput tuning and longer-duration testing remain open.
 - Prior Windows 95 external Courier DUN with the byte relay negotiated V.34
   33.6 kbps/LAPM, completed PPP PAP/IPCP and exchanged four byte-exact IP echoes.
   Automatic Windows INF installation on the signal-aware external path remains
