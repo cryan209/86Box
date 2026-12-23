@@ -162,6 +162,16 @@ connection.
   emulation overhead and 86Box's serial polling. These are timing/host
   performance measurements, not evidence that the negotiated modulation
   has failed; increasing TCP window size alone is not a reliable fix.
+
+  An isolated native-worker-poll A/B ran the same 260-million-instruction
+  standalone call. With `COURIER_WORKER_POLL=0` the timed control took
+  122.81 s; with `COURIER_WORKER_POLL=1` it took 168.19 s (800,939 native
+  worker polls). Both had the same 5,622 bearer frames and byte-identical
+  G.711 streams in both directions, with the same exact payloads and LAPM
+  timings. This opt-in path is not a throughput fix for this analog workload;
+  retain the default cooperative path. The original standalone observation
+  took approximately 90 s, so host performance also varied across individual
+  runs. No threading defaults were changed.
 - Prior Windows 95 external Courier DUN with the byte relay negotiated V.34
   33.6 kbps/LAPM, completed PPP PAP/IPCP and exchanged four byte-exact IP echoes.
   Automatic Windows INF installation on the signal-aware external path remains
