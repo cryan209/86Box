@@ -172,6 +172,20 @@ connection.
   retain the default cooperative path. The original standalone observation
   took approximately 90 s, so host performance also varied across individual
   runs. No threading defaults were changed.
+
+  Two further opt-in scheduling experiments were kept out of the working
+  release. First, the cooperative fast path was permitted between existing
+  signal-console poll deadlines. Both direct 32 KiB binary transfers matched
+  and both complete G.711 streams were identical; the candidate visited the
+  quiet path 477,956 times, but transfer time was 6.963 s instead of 6.594 s.
+  Second, an experimental 100 microsecond idle-receive backoff in the 86Box
+  Unix socket adapter avoided 39.1 million of 40 million poll actions,
+  without changing the guest UART bit clock. Actual ISA PnP remapping and
+  four genuine AT replies passed. Both Win95 HTTP files remained byte-exact,
+  at V.90 52,000/31,200 with zero PPP FCS errors, but took 10.783 s and
+  62.860 s; the 10 ms/8 KiB-window baseline was faster. Host timing varies
+  across runs, so this is not a causal claim that idle backoff slowed the
+  modem. Neither experiment is enabled or shipped as a speed fix.
 - Prior Windows 95 external Courier DUN with the byte relay negotiated V.34
   33.6 kbps/LAPM, completed PPP PAP/IPCP and exchanged four byte-exact IP echoes.
   Automatic Windows INF installation on the signal-aware external path remains
