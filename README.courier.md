@@ -77,7 +77,15 @@ connection.
   the internal-strapped firmware. Windows 95 Dial-Up Networking then dialed
   the lab peer through COM2: the answering firmware reported V.34 33,600
   bps/ARQ/LAPM/V.42bis, and PPP completed LCP, PAP and IPCP at 100.64.0.2
-  with zero frame-check errors. Guest IP payload transfer remains to be verified.
+  with zero frame-check errors. A second cold guest boot repeated the 33.6k
+  connection and completed four peer-originated ICMP echo round trips (71,
+  256, 512 and 1,024 payload bytes, 1,863 bytes per direction). Every returned
+  payload and IP/ICMP checksum matched, including all 256 byte values; PPP
+  recorded 16 transmitted/16 received frames and zero frame-check errors.
+  The guest network interface was disabled, so the packets used the modem
+  dial-up link, not Ethernet. A separate automated RasDial attempt reached
+  LCP but returned Windows error 645 (internal authentication error); the
+  successful tests used the normal Dial-Up Networking UI.
 - Prior Windows 95 external Courier DUN with the byte relay negotiated V.34
   33.6 kbps/LAPM, completed PPP PAP/IPCP and exchanged four byte-exact IP echoes.
   Automatic Windows INF installation on the signal-aware external path remains
