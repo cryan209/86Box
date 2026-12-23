@@ -70,9 +70,11 @@ connection.
 - Actual 8088 guest enumerated the internal card, configured COM3 then COM4 via
   ISA PnP and consumed four firmware OKs with no transport drops.
 - Actual Windows 95 automatically matched the internal Courier INF and assigned
-  COM2/IRQ3 after clearing a stale legacy COM2 resource. Internal Unimodem/DUN
-  installation remains under test; the revised descriptor uses a modem-class
-  compatible ID (PNPC107).
+  COM2/IRQ3 after clearing a stale legacy COM2 resource. With USR0101 and
+  the revised PNPC107 descriptor, Windows 95 lists `Courier V.Everything INT
+  PnP (V.90&x2)` in Modems Properties, and More Info identifies the NS16550AN
+  at 0x2F8, IRQ 3. Actual ATI1–ATI7 and fax-class query responses come from
+  the internal-strapped firmware. Internal DUN data transfer remains under test.
 - Prior Windows 95 external Courier DUN with the byte relay negotiated V.34
   33.6 kbps/LAPM, completed PPP PAP/IPCP and exchanged four byte-exact IP echoes.
   Automatic Windows INF installation on the signal-aware external path remains
