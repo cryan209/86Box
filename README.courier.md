@@ -140,6 +140,16 @@ connection.
   Retain the 8 KiB cap for this test while investigating modem-layer pacing
   and LAPM buffering. These are individual fresh calls, not statistical
   performance guarantees.
+
+  A standalone internal-strapped 403 control (no Windows or PPP) then
+  transferred 65,536 deterministic printable bytes from the same V.90
+  answerer exactly, with compression disabled. In the engine's sample-derived
+  LAPM clock, 512 full 128-octet I-frames occupied 10.618 s from first to last
+  frame start (approximately 49.4 kbit/s, before the final frame drains).
+  Maximum outstanding frames was five, with no gaps above 22 ms, retransmits,
+  RNR, REJ or bad FCS. This is accelerated bearer-time throughput, **not**
+  Win95 wall-clock goodput. It demonstrates that 128-octet LAPM frames alone
+  are not the bottleneck in the direct modem path.
 - Prior Windows 95 external Courier DUN with the byte relay negotiated V.34
   33.6 kbps/LAPM, completed PPP PAP/IPCP and exchanged four byte-exact IP echoes.
   Automatic Windows INF installation on the signal-aware external path remains
