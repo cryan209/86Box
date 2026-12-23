@@ -74,7 +74,10 @@ connection.
   the revised PNPC107 descriptor, Windows 95 lists `Courier V.Everything INT
   PnP (V.90&x2)` in Modems Properties, and More Info identifies the NS16550AN
   at 0x2F8, IRQ 3. Actual ATI1–ATI7 and fax-class query responses come from
-  the internal-strapped firmware. Internal DUN data transfer remains under test.
+  the internal-strapped firmware. Windows 95 Dial-Up Networking then dialed
+  the lab peer through COM2: the answering firmware reported V.34 33,600
+  bps/ARQ/LAPM/V.42bis, and PPP completed LCP, PAP and IPCP at 100.64.0.2
+  with zero frame-check errors. Guest IP payload transfer remains to be verified.
 - Prior Windows 95 external Courier DUN with the byte relay negotiated V.34
   33.6 kbps/LAPM, completed PPP PAP/IPCP and exchanged four byte-exact IP echoes.
   Automatic Windows INF installation on the signal-aware external path remains
