@@ -150,6 +150,18 @@ connection.
   RNR, REJ or bad FCS. This is accelerated bearer-time throughput, **not**
   Win95 wall-clock goodput. It demonstrates that 128-octet LAPM frames alone
   are not the bottleneck in the direct modem path.
+
+  A second 32 KiB-window Win95 call logged the actual LAPM I/S frames.
+  Both files again matched exactly; guest timings varied to 4.110 s and
+  31.010 s. The 64 KiB HTTP burst occupied 539 I-frames carrying 68,979
+  information octets over 11.272 s of sample-derived LAPM time, without
+  gaps above 50 ms, receiver-busy events, retransmissions or bad FCS.
+  The approximately 49 kbit/s on-wire burst thus ran much slower on the
+  guest clock (16.9 kbit/s application goodput). Brief host samples showed
+  the Courier worker and 86Box both CPU-bound, including Python/native
+  emulation overhead and 86Box's serial polling. These are timing/host
+  performance measurements, not evidence that the negotiated modulation
+  has failed; increasing TCP window size alone is not a reliable fix.
 - Prior Windows 95 external Courier DUN with the byte relay negotiated V.34
   33.6 kbps/LAPM, completed PPP PAP/IPCP and exchanged four byte-exact IP echoes.
   Automatic Windows INF installation on the signal-aware external path remains
