@@ -86,6 +86,22 @@ connection.
   dial-up link, not Ethernet. A separate automated RasDial attempt reached
   LCP but returned Windows error 645 (internal authentication error); the
   successful tests used the normal Dial-Up Networking UI.
+- The internal USR0101 Windows 95 guest also connected to the actual
+  [v90modem](https://github.com/cryan209/v90modem) digital answerer (not a
+  second Courier): **52,000 downstream / 31,200 upstream, V.90/LAPM**.
+  The engine's own DATA transition recorded both negotiated rates and
+  completed V.42 LAPM. PPP authenticated and assigned 100.64.0.2, then
+  returned four exact peer-originated ICMP payloads (71, 256, 512 and
+  1,024 bytes), with zero PPP FCS errors. The 9,600-baud guest DTE setting
+  was retained for this qualification; it is not the physical line rate.
+  For this test use 403 board strap 2, `COURIER_LINE_FRAME_MS=5`,
+  `COURIER_LINE_DIGITAL=1` and the calibrated analog-to-digital line bridge;
+  v90modem's engine uses `ME_MODE=v90` and
+  `ME_V90_DIL_AUTOTERMINATE_CYCLES=0`. Disable DUN compression, require error
+  correction, enable hardware flow control and use modem extra settings
+  `S39=8S54=0S58=1X0`. A standalone internal-strapped firmware control also
+  returned 4,700/4,699 exact bytes at V.90 52k. This proves initial carrier
+  and bounded end-to-end IP traffic, not sustained throughput or V.92.
 - Prior Windows 95 external Courier DUN with the byte relay negotiated V.34
   33.6 kbps/LAPM, completed PPP PAP/IPCP and exchanged four byte-exact IP echoes.
   Automatic Windows INF installation on the signal-aware external path remains
