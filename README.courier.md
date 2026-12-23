@@ -12,7 +12,7 @@ connect a real USRobotics Courier firmware/DSP emulator to a guest computer:
   USR0101 are supported. The resource table is a compatible reconstruction,
   not a byte-for-byte physical EEPROM dump.
 
-The data path requires a [CourierEmu](https://github.com/cryan209/courier-emu)
+The data path requires a [CourierEmu 86box-integration branch](https://github.com/cryan209/courier-emu/tree/86box-integration)
 worker with `--serial-socket` support, plus your own legally obtained firmware
 and 86Box BIOS ROMs. No ROMs, Windows disks or EEPROM captures are bundled.
 The socket adapter is currently implemented for macOS/Linux; the default 86Box
