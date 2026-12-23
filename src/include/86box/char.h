@@ -152,6 +152,9 @@ extern void        *char_log_open(char_port_t *port, char *dev_name);
 
 extern const device_t char_serial_passthrough_com_device;
 extern const device_t char_pipe_com_device;
+#ifndef _WIN32
+extern const device_t char_courier_com_device;
+#endif
 extern const device_t char_pipe_lpt_device;
 extern const device_t char_file_com_device;
 extern const device_t char_file_lpt_device;

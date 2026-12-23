@@ -71,6 +71,9 @@ static const struct {
 
     { &char_serial_passthrough_com_device },
     { &char_pipe_com_device },
+#ifndef _WIN32
+    { &char_courier_com_device },
+#endif
     { &char_file_com_device },
     { &char_stdio_com_device },
     { &char_loopback_com_device },

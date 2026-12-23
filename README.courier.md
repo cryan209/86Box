@@ -1,0 +1,86 @@
+# CourierEmu modem integration (experimental)
+
+This branch is based on upstream **86Box v6.0**. It adds two separate ways to
+connect a real USRobotics Courier firmware/DSP emulator to a guest computer:
+
+* **External Courier**: a signal-aware `CourierEmu (COM)` character device
+  carries UART data, DTR/RTS, baud/framing, and modem status rather than forcing
+  carrier and handshake lines high. It allows the native firmware to perform
+  serial Plug and Play.
+* **Internal Courier**: a separate ISA PnP logical card with a virtual 16550 UART
+  dynamically assigned by the guest. The vendor's actual INF IDs USR0009 and
+  USR0101 are supported. The resource table is a compatible reconstruction,
+  not a byte-for-byte physical EEPROM dump.
+
+The data path requires a [CourierEmu](https://github.com/cryan209/courier-emu)
+worker with `--serial-socket` support, plus your own legally obtained firmware
+and 86Box BIOS ROMs. No ROMs, Windows disks or EEPROM captures are bundled.
+The socket adapter is currently implemented for macOS/Linux; the default 86Box
+configuration is unchanged unless the adapter is explicitly selected.
+
+## External UART
+
+Start the CourierEmu worker before launching 86Box (an unused Unix socket
+path is required). For native serial PnP with the 302 ROM, use board strap 7:
+
+```sh
+./courier run /path/to/IDSDL302.ROM --board-id 7 --serial-socket /tmp/courier-ext.sock --summary
+```
+
+Set COM1's device to CourierEmu (COM), or use the VM configuration:
+
+```ini
+[Ports (COM & LPT)]
+serial1_enabled = 1
+serial1_device = courier
+[CourierEmu (COM) #1]
+path = /tmp/courier-ext.sock
+```
+
+## Internal ISA PnP
+
+For the 403 analog supervisor, strap 2 produces the firmware's *Internal*
+product type and ATI0 `5607`; strap 7 produces *External* / `5607A`.
+The 403 fixture uses the captured settings layout but is not an internal
+card-specific EEPROM image.
+
+```sh
+./courier run /path/to/Courier403.ROM --board-id 2 --nvram-fixture idsdl403 --with-dsp --serial-socket /tmp/courier-int.sock --summary
+```
+
+```ini
+[Ports (COM & LPT)]
+courier_isa = 9
+serial2_enabled = 0
+[CourierEmu (COM) #8]
+path = /tmp/courier-int.sock
+```
+
+The slot 8 index identifies the independent virtual UART; it is not a fixed guest
+COM8 device. `courier_isa = 9` presents USR0009; `257` presents USR0101; `0`
+(default) disables it. The guest allocates the actual address and IRQ via ISA
+PnP. Release conflicting legacy ports on the guest. Replug/restart the worker
+before launching another 86Box process; this prototype socket accepts one
+connection.
+
+## Development status
+
+- Actual 86Box 8088 guest received the native external 61-byte serial PnP
+  identifier USR0100, checksum verified, without host-generated AT replies.
+- Actual 8088 guest enumerated the internal card, configured COM3 then COM4 via
+  ISA PnP and consumed four firmware OKs with no transport drops.
+- Actual Windows 95 automatically matched the internal Courier INF and assigned
+  COM2/IRQ3 after clearing a stale legacy COM2 resource. Internal Unimodem/DUN
+  installation remains under test; the revised descriptor uses a modem-class
+  compatible ID (PNPC107).
+- Prior Windows 95 external Courier DUN with the byte relay negotiated V.34
+  33.6 kbps/LAPM, completed PPP PAP/IPCP and exchanged four byte-exact IP echoes.
+  Automatic Windows INF installation on the signal-aware external path remains
+  to be verified separately.
+- Stock 403 firmware with internal strap 2 established a genuine V.34 call
+  against an external-strap 403 firmware peer and transferred exact bytes both
+  ways in the standalone line-link bench.
+
+The UART and PnP bus are 86Box devices; AT command responses and modem tones are
+produced by the Courier firmware/DSP worker. This branch does not implement a
+synthetic Hayes modem or ship original firmware.

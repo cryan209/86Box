@@ -822,6 +822,23 @@ serial_setup(serial_t *dev, uint16_t addr, uint8_t irq)
     dev->irq = irq;
 }
 
+/* Remapping a PnP UART must release its previously asserted PIC line. */
+void
+serial_pnp_set_resources(serial_t *dev, uint16_t addr, uint8_t irq)
+{
+    if (!dev)
+        return;
+    if (dev->base_address == addr && dev->irq == irq)
+        return;
+    serial_do_irq(dev, 0);
+    serial_remove(dev);
+    dev->irq = 0xff;
+    if (addr && irq < 16) {
+        serial_setup(dev, addr, irq);
+        serial_update_ints(dev);
+    }
+}
+
 void
 serial_irq(serial_t *dev, const uint8_t irq)
 {

@@ -34,6 +34,7 @@ if(CMAKE_WIN32_EXECUTABLE)
 endif()
 
 if(NOT WIN32)
+    target_sources(char PRIVATE char_courier.c)
     include(CheckIncludeFiles)
     check_include_files("asm/termbits.h;asm/ioctls.h" LINUX_TERMIOS)
     if(LINUX_TERMIOS)

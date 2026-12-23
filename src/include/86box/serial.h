@@ -122,6 +122,9 @@ typedef struct serial_port_s {
 } serial_port_t;
 
 extern serial_port_t com_ports[SERIAL_MAX];
+extern int courier_isa_model;
+extern void courier_isa_init(void);
+extern void serial_pnp_set_resources(serial_t *dev, uint16_t addr, uint8_t irq);
 
 extern serial_t *serial_attach_ex(int port,
                                   void (*rcr_callback)(struct serial_s *serial, void *priv),

@@ -1126,6 +1126,10 @@ load_ports(void)
         ini_section_delete_var(cat, "jumpered_internal_ecp_dma");
     }
 
+    courier_isa_model = ini_section_get_int(cat, "courier_isa", 0);
+    if (courier_isa_model != 9 && courier_isa_model != 257)
+        courier_isa_model = 0;
+
     for (int c = 0; c < (SERIAL_MAX - 1); c++) {
         sprintf(temp, "serial%d_enabled", c + 1);
         com_ports[c].enabled = !!ini_section_get_int(cat, temp, (c >= 2) ? 0 : 1);
@@ -3475,6 +3479,11 @@ save_ports(void)
         ini_section_set_int(cat, "jumpered_internal_ecp_dma", jumpered_internal_ecp_dma);
     } else
         ini_section_set_int(cat, "jumpered_internal_ecp_dma", jumpered_internal_ecp_dma);
+
+    if (courier_isa_model)
+        ini_section_set_int(cat, "courier_isa", courier_isa_model);
+    else
+        ini_section_delete_var(cat, "courier_isa");
 
     for (int c = 0; c < (SERIAL_MAX - 1); c++) {
         sprintf(temp, "serial%d_enabled", c + 1);
