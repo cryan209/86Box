@@ -122,6 +122,24 @@ connection.
   downloads using the real firmware modulation path, not a virtual Ethernet
   shortcut. The achieved TCP rate is below the negotiated modem line rate;
   throughput tuning and longer-duration testing remain open.
+
+  Follow-up cold-boot comparisons (all 52,000/31,200 V.90/LAPM, both files
+  byte-exact and zero PPP FCS errors):
+
+  | Media frame | TCP window cap | 16 KiB | 64 KiB | 64 KiB goodput |
+  | --- | ---: | ---: | ---: | ---: |
+  | 5 ms | 8 KiB | 7.167 s | 28.376 s | 18.5 kbit/s |
+  | 10 ms | 8 KiB | 6.918 s | 27.051 s | 19.4 kbit/s |
+  | 10 ms | 32 KiB | 12.699 s | 60.306 s | 8.7 kbit/s |
+
+  The 32 KiB test changed the guest Winsock receive buffer and relay window
+  cap together; the captured guest ACKs confirmed a 32,768-byte window.
+  A larger burst therefore did not improve throughput. The 5 ms baseline
+  TCP stream contained no duplicated payload bytes; packet retransmission
+  was not responsible for the low application throughput in that run.
+  Retain the 8 KiB cap for this test while investigating modem-layer pacing
+  and LAPM buffering. These are individual fresh calls, not statistical
+  performance guarantees.
 - Prior Windows 95 external Courier DUN with the byte relay negotiated V.34
   33.6 kbps/LAPM, completed PPP PAP/IPCP and exchanged four byte-exact IP echoes.
   Automatic Windows INF installation on the signal-aware external path remains
