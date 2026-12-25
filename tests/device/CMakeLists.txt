@@ -143,4 +143,19 @@ if(BUILD_TESTING)
     gtest_discover_tests(ibm_pc700_power_tests)
 endif()
 
+if(BUILD_TESTING AND UNIX)
+    add_executable(usb_dsl502t_tests
+        usb_dsl502t_test.c
+        ../../src/usb_dsl502t.c
+        ../../src/usb_dev.c
+        ../../src/plat/netsocket_posix.c
+    )
+    target_include_directories(usb_dsl502t_tests PRIVATE
+        ${PROJECT_SOURCE_DIR}/src/include
+        ${PROJECT_SOURCE_DIR}/src/cpu
+        ${PROJECT_BINARY_DIR}/src/include
+    )
+    add_test(NAME usb_dsl502t COMMAND usb_dsl502t_tests)
+endif()
+
 add_subdirectory(modem)

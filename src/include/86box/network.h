@@ -340,6 +340,9 @@ extern const device_t via_vt6102_device;
 extern const device_t via_vt6105_device;
 extern const device_t via_vt6105m_device;
 
+/* D-Link DSL-502T ADSL modem on USB (usb_dsl502t.c) */
+extern const device_t usb_dsl502t_device;
+
 #endif
 
 #ifdef __cplusplus

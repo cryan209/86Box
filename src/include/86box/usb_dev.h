@@ -83,7 +83,8 @@ typedef struct usb_packet_t {
 typedef struct usb_dev_ops_t {
     /* Class and vendor requests, and standard requests to an interface that
        the core does not handle. Returns the Data-IN length, 0, or
-       USB_DATA_STALL. */
+       USB_DATA_STALL; or USB_DATA_NAK when it has no answer yet, and is
+       then called again with ctl_retry set. */
     int (*control)(usb_dev_t *dev, const uint8_t *setup, uint8_t *data);
     /* Next packet for IN endpoint ep, at most maxlen bytes, or USB_DATA_NAK/STALL. */
     int (*data_in)(usb_dev_t *dev, int ep, uint8_t *buf, int maxlen);
@@ -162,6 +163,7 @@ struct usb_dev_t {
     int                   ctl_len; /* Data stage length */
     int                   ctl_pos; /* bytes of the Data stage done so far */
     int                   ctl_zlp; /* a zero-length packet still ends the Data stage */
+    int                   ctl_retry; /* the class NAKed this request before */
 
     /* Port the device sits on, set by the host controller or the hub;
        parent is that hub, NULL on a root hub port. */

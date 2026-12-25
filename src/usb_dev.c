@@ -33,13 +33,16 @@
 /* Stage of the transfer on the default control pipe. In CTL_STATUS_IN the
    request has run and the Status stage IN of a control write or no-data
    request gets a zero-length packet. The Status stage of a control read is
-   an OUT taken in CTL_DATA_IN. CTL_STALL is a protocol stall that lasts
-   until the next SETUP (USB 1.1 s8.5.2, p. 165 / PDF 181). */
+   an OUT taken in CTL_DATA_IN. In CTL_WAIT the class has not answered the
+   request yet, and the IN of its next stage is NAKed. CTL_STALL is a
+   protocol stall that lasts until the next SETUP (USB 1.1 s8.5.2, p. 165 /
+   PDF 181). */
 enum {
     CTL_IDLE = 0,
     CTL_DATA_IN,
     CTL_DATA_OUT,
     CTL_STATUS_IN,
+    CTL_WAIT,
     CTL_STALL
 };
 
@@ -403,16 +406,44 @@ usb_dev_request(usb_dev_t *dev, uint8_t *buf)
     return dev->ops->control(dev, dev->ctl_setup, buf);
 }
 
+/* Runs a control read or a request without data, whose next stage is an IN
+   either way. A class that has no answer yet returns USB_DATA_NAK and is
+   asked again at each IN, with ctl_retry set: a function may NAK the Data
+   and Status stages until it is ready (USB 1.1 s8.4.4, s8.5.2.1). */
+static void
+usb_dev_run_request(usb_dev_t *dev)
+{
+    uint16_t wlength = dev->ctl_setup[6] | (dev->ctl_setup[7] << 8);
+    int      n       = usb_dev_request(dev, dev->ctl_buf);
+
+    if (n == USB_DATA_NAK) {
+        dev->ctl_retry = 1;
+        dev->ctl_stage = CTL_WAIT;
+    } else if (n < 0)
+        dev->ctl_stage = CTL_STALL;
+    else if (wlength == 0)
+        dev->ctl_stage = CTL_STATUS_IN;
+    else {
+        /* Never more than wLength (s9.3.5, p. 184 / PDF 200; s9.4.3,
+           p. 189 / PDF 205). An answer shorter than wLength that is a whole
+           number of packets ends with a zero-length packet (s8.5.2.2,
+           p. 166 / PDF 182). */
+        dev->ctl_len   = (n < wlength) ? n : wlength;
+        dev->ctl_zlp   = (dev->ctl_len < wlength) && ((dev->ctl_len % dev->ep_in[0].mps) == 0);
+        dev->ctl_stage = CTL_DATA_IN;
+    }
+}
+
 static void
 usb_dev_setup(usb_dev_t *dev)
 {
     uint16_t wlength = dev->ctl_setup[6] | (dev->ctl_setup[7] << 8);
-    int      n;
 
-    dev->ctl_pos  = 0;
-    dev->ctl_len  = 0;
-    dev->ctl_zlp  = 0;
-    dev->set_addr = 0;
+    dev->ctl_pos   = 0;
+    dev->ctl_len   = 0;
+    dev->ctl_zlp   = 0;
+    dev->ctl_retry = 0;
+    dev->set_addr  = 0;
 
     /* A halted control pipe stalls the Data and Status stages of standard
        requests other than GET_STATUS, CLEAR_FEATURE and SET_FEATURE (USB 1.1
@@ -427,25 +458,11 @@ usb_dev_setup(usb_dev_t *dev)
     /* wLength 0 means no Data stage whatever the direction bit says (USB 1.1
        s9.3.1, p. 183 / PDF 199). A control read runs the request now; a
        control write runs it at the Status stage, once its data is in. */
-    if ((dev->ctl_setup[0] & 0x80) && (wlength != 0)) {
-        n = usb_dev_request(dev, dev->ctl_buf);
-        if (n < 0) {
-            dev->ctl_stage = CTL_STALL;
-            return;
-        }
-        /* Never more than wLength (s9.3.5, p. 184 / PDF 200; s9.4.3,
-           p. 189 / PDF 205). An answer shorter than wLength that is a whole
-           number of packets ends with a zero-length packet (s8.5.2.2,
-           p. 166 / PDF 182). */
-        dev->ctl_len   = (n < wlength) ? n : wlength;
-        dev->ctl_zlp   = (dev->ctl_len < wlength) && ((dev->ctl_len % dev->ep_in[0].mps) == 0);
-        dev->ctl_stage = CTL_DATA_IN;
-    } else if (wlength == 0) {
-        n              = usb_dev_request(dev, dev->ctl_buf);
-        dev->ctl_stage = (n < 0) ? CTL_STALL : CTL_STATUS_IN;
-    } else if (wlength > USB_CTRL_BUF) {
+    if ((dev->ctl_setup[0] & 0x80) || (wlength == 0))
+        usb_dev_run_request(dev);
+    else if (wlength > USB_CTRL_BUF)
         dev->ctl_stage = CTL_STALL;
-    } else {
+    else {
         dev->ctl_len   = wlength;
         dev->ctl_stage = CTL_DATA_OUT;
     }
@@ -458,7 +475,13 @@ usb_dev_ctl_in(usb_dev_t *dev, uint8_t *buf, int mps)
 {
     int n;
 
+    if (dev->ctl_stage == CTL_WAIT)
+        usb_dev_run_request(dev);
+
     switch (dev->ctl_stage) {
+        case CTL_WAIT:
+            return USB_DATA_NAK;
+
         case CTL_DATA_IN:
             n = dev->ctl_len - dev->ctl_pos;
             if (n > 0) {
@@ -480,7 +503,12 @@ usb_dev_ctl_in(usb_dev_t *dev, uint8_t *buf, int mps)
                 dev->ctl_stage = CTL_STALL;
                 return USB_DATA_STALL;
             }
-            if (usb_dev_request(dev, dev->ctl_buf) < 0) {
+            n = usb_dev_request(dev, dev->ctl_buf);
+            if (n == USB_DATA_NAK) {
+                dev->ctl_retry = 1;
+                return USB_DATA_NAK;
+            }
+            if (n < 0) {
                 dev->ctl_stage = CTL_STALL;
                 return USB_DATA_STALL;
             }
