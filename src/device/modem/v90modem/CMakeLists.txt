@@ -153,6 +153,7 @@ set(V90MODEM_ENGINE_SRCS
 add_library(v90modem STATIC
     ${V90MODEM_SPANDSP_SRCS}
     ${V90MODEM_ENGINE_SRCS}
+    v90m_clear.c
     v90modem_bridge.c
     v90m_peer_caller.c
     v90m_peer_answerer.c

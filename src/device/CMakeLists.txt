@@ -139,6 +139,13 @@ add_library(dev OBJECT
     ../pcmcia/pccard_cf.c
 )
 
+target_sources(dev PRIVATE
+    isdn/isdn_avm_b1.c
+    isdn/isdn_b1.cpp
+    isdn/isdn_capi.cpp
+    isdn/isdn_x75.cpp
+)
+
 add_subdirectory(modem)
 
 if(NOT CMAKE_CXX_COMPILER_ID MATCHES "Clang" AND NOT MSVC)

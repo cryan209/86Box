@@ -29,6 +29,11 @@ public:
         std::string password;
         int         port = 0; /* its own, 0 for any */
         bool        alaw = false; /* the law it asks for first */
+        /* An ISDN terminal's: octets as they are on the B channel, through take() and
+           give() and not exchange(). Its calls may be CLEARMODE (RFC 4040). */
+        bool        octets    = false;
+        bool        registers = true; /* or only makes calls */
+        const char *name      = "Courier"; /* in the log */
     };
     enum State {
         IDLE,
@@ -43,7 +48,8 @@ public:
     SipLine(const Account &account, std::atomic<bool> &bell);
     ~SipLine();
 
-    void call(const std::string &number);
+    /* clear is for a call with octets that are not speech. */
+    void call(const std::string &number, bool clear = false);
     /* Takes the call that rings. If it is gone the state is ENDED. */
     void  answer();
     void  hang_up();
@@ -51,6 +57,20 @@ public:
     /* As many samples each way, with G.711's full scale. Waits for the far end's,
        which keeps to its own clock, but not long if there are none. */
     void exchange(const int16_t *from, int16_t *to, size_t len);
+    /* Octets from the far end, all that are there in order, and never waits. */
+    size_t take(uint8_t *to, size_t most);
+    /* How many it needs now to keep sending in time, and these. */
+    size_t wanted();
+    void   give(const uint8_t *from, size_t len);
+    /* Whether a call waits to be answered. */
+    bool offered();
+    /* About the call that rings or is up. */
+    bool        clear();
+    bool        alaw();
+    std::string caller();
+    std::string called();
+    /* The SIP status that refused the last call, 0 if it had no answer. */
+    int refusal();
     /* No more of that. */
     void quit();
 

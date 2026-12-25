@@ -93,6 +93,7 @@ static const NETWORK_CARD net_cards[] = {
     { &device_internal            },
     /* ISA */
     { &threec501_device           },
+    { &avm_b1_device              }, /* ISDN, and no Ethernet */
     { &threec503_device           },
     { &threec509b_device          },
     { &ne1000_compat_device       },

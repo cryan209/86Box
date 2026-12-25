@@ -22,6 +22,8 @@ add_library(char OBJECT
     char_courier_board.cpp
     char_courier_sip.cpp
     char_file.c
+    char_isdn.c
+    char_isdn_ta.cpp
     char_fujinet.c
     char_loopback.c
     char_midi.c
@@ -30,6 +32,8 @@ add_library(char OBJECT
     char_serial.c
     char_stdio.c
 )
+
+target_include_directories(char PRIVATE ${CMAKE_SOURCE_DIR}/src/device/modem/v90modem)
 
 add_subdirectory(courier)
 target_link_libraries(86Box courieremulib)
