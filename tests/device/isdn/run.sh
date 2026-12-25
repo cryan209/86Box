@@ -16,7 +16,7 @@ c++ -std=c++20 -O2 $inc "$here/isdn_b1_test.cpp" $line isdn_b1.o isdn_capi.o isd
 t() { name=$1; shift; if "$@" > "$name.log" 2>&1; then echo "ok   $name"; else echo "FAIL $name"; touch failed; fi; }
 for p in 0 1 2 3 4; do PORT=$((30000 + p * 10)) t ta-$p ./ta $p 40000 & done
 PORT=30060 t ta-g711 ./ta 0 40000 g711 &
-t b1-hdlc ./b1 hdlc 30100 & t x75 ./x75 1 & t b1-x75 ./b1 x75 30800 & t b1-x75e ./b1 x75e 30900 & t b1-x75l ./b1 x75l 31000 & t b1-speech ./b1 speech 30200 &
+t b1-hdlc ./b1 hdlc 30100 & t x75 ./x75 1 & t b1-x75 ./b1 x75 30800 & t b1-x75e ./b1 x75e 30900 & t b1-x75l ./b1 x75l 31000 & t b1-speech ./b1 speech 30200 & t b1-offer ./b1 offer 31100 &
 if [ -n "$V90MODEM" ]; then
     t b1-peer ./b1 peer 30300 &
     t peer-ppp ./peer 0 30400 "+MS=CLEAR,0" & t peer-v120 ./peer 1 30500 "+MS=V120,0" &

@@ -1,5 +1,5 @@
 #include <set>
-// capi_test <hdlc|x75|x75e|x75l|speech|peer> <port>: plays drivers/isdn/hardware/avm/b1.c and a CAPI application
+// capi_test <hdlc|x75|x75e|x75l|speech|offer|peer> <port>: plays drivers/isdn/hardware/avm/b1.c and a CAPI application
 #include <86box/isdn.h>
 #include <chrono>
 #include <cstdarg>
@@ -17,6 +17,7 @@
 #include <atomic>
 #include <dlfcn.h>
 #include <sys/socket.h>
+#include <arpa/inet.h>
 // one RTP packet in so many has an octet changed or is not sent
 static std::atomic<int> harm{0},harmed{0};
 extern "C" ssize_t sendto(int s,const void*d,size_t n,int f,const sockaddr*a,socklen_t l){static auto real=(ssize_t(*)(int,const void*,size_t,int,const sockaddr*,socklen_t))dlsym(RTLD_NEXT,"sendto");
@@ -71,10 +72,10 @@ struct Card{isdn_b1_t*d;std::string n;bool pend=false;int up=0,irqs=0,spurious=0
     unsigned h=g(m,18,2);CHECK(h<7&&!owed.count(h));owed.insert(h);most=std::max(most,h);if(owed.size()>3){h=*owed.begin();owed.erase(h);msg(0x86,0x83,id,{uint8_t(h),0});}}return;}
   snprintf(t,40,"%02x.%02x ",c,s);log+=t;
   if(s==0x81){if(c==2){cinfo=g(m,12,2);if(!cinfo)plci=id;}else if(g(m,12,2)){snprintf(t,40,"(info %04x) ",g(m,12,2));log+=t;}}
-  else switch(c){case 2:{plci=id;cip=g(m,12,2);size_t a=14;called.assign(m.begin()+a+2,m.begin()+a+1+m[a]);a+=1+m[a];caller.assign(m.begin()+a+3,m.begin()+a+1+m[a]);B b{0,0};b.insert(b.end(),bproto.begin(),bproto.end());b.insert(b.end(),{0,0,0,0});msg(2,0x83,id,b);break;}
+  else switch(c){case 2:{plci=id;cip=g(m,12,2);size_t a=14;called.assign(m.begin()+a+2,m.begin()+a+1+m[a]);a+=1+m[a];caller.assign(m.begin()+a+3,m.begin()+a+1+m[a]);B b{uint8_t(refuse?3:0),0};b.insert(b.end(),bproto.begin(),bproto.end());b.insert(b.end(),{0,0,0,0});msg(2,0x83,id,b);break;}
    case 3:msg(3,0x83,id,{});active=true;break;case 0x82:msg(0x82,0x83,id,{0,0,0});break;case 0x83:msg(0x83,0x83,id,{});down=false;b3=true;break;case 0x87:msg(0x87,0x83,id,{});break;
    case 0x84:b3=false;owed.clear();msg(0x84,0x83,id,{});break;case 4:reason=g(m,12,2);active=false;msg(4,0x83,id,{});down=true;break;}}
- bool b3=false;std::set<unsigned>owed;unsigned most=0;
+ bool b3=false,refuse=false;std::set<unsigned>owed;unsigned most=0;
  void call(const char*no,uint16_t cip){B b{uint8_t(cip),0};size_t l=strlen(no);b.push_back(l+1);b.push_back(0x80);for(size_t i=0;i<l;i++)b.push_back(no[i]);b.insert(b.end(),{0,0,0});b.insert(b.end(),bproto.begin(),bproto.end());b.insert(b.end(),{0,0,0,0});msg(2,0x80,1,b);}
 };
 static B proto(int b1,int b2=1){return {9,uint8_t(b1),0,uint8_t(b2),0,0,0,0,0,0};}
@@ -83,7 +84,14 @@ static B rnd(size_t n){B b(n);for(auto&x:b)x=rand();return b;}
 int main(int,char**v){setvbuf(stdout,0,_IOLBF,0);std::string mode=v[1];int P=atoi(v[2]);srand(P);auto T=C::now();
  std::string sa="127.0.0.1:"+std::to_string(P),sb="127.0.0.1:"+std::to_string(P+1);
  isdn_account_t aa{sb.c_str(),"","",P,1};Card a{isdn_b1_open(&aa),"A"};CHECK(a.start());a.reg();usleep(100000);
- if(mode!="peer"){bool hd=mode!="speech";isdn_account_t ab{sa.c_str(),"","",P+1,1};Card b{isdn_b1_open(&ab),"B"};CHECK(b.start());b.reg();usleep(100000);
+ if(mode=="offer"){ // a server such as Asterisk offers all it can do, with what the call is first
+  int s=socket(AF_INET,SOCK_DGRAM,0);sockaddr_in me{},to{};me.sin_family=to.sin_family=AF_INET;me.sin_addr.s_addr=to.sin_addr.s_addr=htonl(INADDR_LOOPBACK);me.sin_port=htons(P+1);to.sin_port=htons(P);CHECK(!bind(s,(sockaddr*)&me,sizeof me));
+  a.msg(5,0x80,1,{0,0,0,0,0x17,0,1,0,0,0,0,0,0,0});until(.2,{&a},[]{return false;});a.refuse=true;int n=0;
+  for(auto[types,cip]:{std::pair<const char*,int>{"8 0 98 101",1},{"98 8 0 101",2},{"98",2},{"0",1}}){std::string id=std::to_string(++n),sdp="v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=x\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 9 RTP/AVP "+std::string(types)+"\r\na=rtpmap:8 PCMA/8000\r\na=rtpmap:0 PCMU/8000\r\na=rtpmap:98 CLEARMODE/8000\r\na=rtpmap:101 telephone-event/8000\r\n";
+   auto m=[&](const char*w,const std::string&b){std::string t=std::string(w)+" sip:1@"+sa+" SIP/2.0\r\nVia: SIP/2.0/UDP "+sb+";branch=z9hG4bK"+id+"\r\nMax-Forwards: 70\r\nFrom: <sip:2@"+sb+">;tag=f"+id+"\r\nTo: <sip:1@"+sa+">\r\nCall-ID: c"+id+"\r\nCSeq: 1 "+w+"\r\nContact: <sip:2@"+sb+">\r\nContent-Type: application/sdp\r\nContent-Length: "+std::to_string(b.size())+"\r\n\r\n"+b;sendto(s,t.data(),t.size(),0,(sockaddr*)&to,sizeof to);};
+   a.cip=0;a.log="";a.down=false;m("INVITE",sdp);until(1,{&a},[&]{return a.cip!=0;});printf("offer %s: cip %d\n",types,a.cip);CHECK(a.cip==cip);until(.3,{&a},[]{return false;});}
+  close(s);}
+ else if(mode!="peer"){bool hd=mode!="speech";isdn_account_t ab{sa.c_str(),"","",P+1,1};Card b{isdn_b1_open(&ab),"B"};CHECK(b.start());b.reg();usleep(100000);
   // errors first
   auto refused=[&](B p,int with){a.bproto=p;a.cinfo=0xffff;a.call("1",2);until(1,{&a},[&]{return a.cinfo!=0xffff;});printf("refused with %04x\n",a.cinfo);CHECK(a.cinfo==with);a.cinfo=0xffff;};
   refused(proto(0,3),0x3002);refused(proto(1,0),0x3007);refused({14,0,0,0,0,0,0,0,5,3,1,8,8,0,0},0x3005);

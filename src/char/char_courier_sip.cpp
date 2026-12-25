@@ -653,8 +653,11 @@ struct SipLine::Work {
             } else if (!line.compare(0, 9, "c=IN IP4 "))
                 (audio ? stream : address) = line.substr(9, line.find('/', 9) - 9);
         }
-        /* An incoming call is what it offers; one from here has said what it is. */
-        const bool digital = d.incoming ? ((d.phase == Dialog::NEW) ? (clear >= 0) : d.clear) : d.clear;
+        /* An incoming call is what it offers first (RFC 3264, 5.1), as Asterisk adds all
+           else that it could do; one from here has said what it is. */
+        const auto place   = [&types](int type) { return std::find(types.begin(), types.end(), type); };
+        const bool offered = (clear >= 0) && ((law < 0) || (place(clear) < place(law)));
+        const bool digital = (d.incoming && (d.phase == Dialog::NEW)) ? offered : d.clear;
         if ((digital ? clear : law) < 0)
             return false;
         d.media            = {};
