@@ -31,9 +31,8 @@ public:
         bool        alaw = false; /* the law it asks for first */
         /* An ISDN terminal's: octets as they are on the B channel, through take() and
            give() and not exchange(). Its calls may be CLEARMODE (RFC 4040). */
-        bool        octets    = false;
-        bool        registers = true; /* or only makes calls */
-        const char *name      = "Courier"; /* in the log */
+        bool        octets = false;
+        const char *name   = "Courier"; /* in the log */
     };
     enum State {
         IDLE,
@@ -44,8 +43,10 @@ public:
         ENDED /* by the far end */
     };
 
-    /* bell is set while the line rings. */
-    SipLine(const Account &account, std::atomic<bool> &bell);
+    /* bell is set while the line rings. A second line of the same account is behind
+       the first, which must outlive it: they have one port and one registration, and
+       it gets the calls that come while the first one is busy. */
+    SipLine(const Account &account, std::atomic<bool> &bell, SipLine *first = nullptr);
     ~SipLine();
 
     /* clear is for a call with octets that are not speech. */

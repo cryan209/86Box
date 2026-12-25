@@ -229,18 +229,12 @@ Hdlc::bit(bool one, size_t most)
 /* The controller. */
 
 CapiController::CapiController(const SipLine::Account &account)
-    : direct(account.user.empty())
 {
     for (size_t i = 0; i < channels.size(); i++) {
         SipLine::Account own = account;
         own.octets           = true;
-        /* A second registration would replace the first one with many servers. The
-           other channel is for calls from here. */
-        if (i > 0) {
-            own.registers = false;
-            own.port      = 0;
-        }
-        channels[i].sip         = std::make_unique<SipLine>(own, channels[i].bell);
+        /* A second registration would replace the first one with many servers. */
+        channels[i].sip         = std::make_unique<SipLine>(own, channels[i].bell, i ? channels[0].sip.get() : nullptr);
         channels[i].x75.deliver = [this, i](const Bytes &data) { return data.empty() || received(int(i), data); };
         channels[i].x75.sent    = [this, i](size_t count) {
             while (count-- && !channels[i].blocks.empty())
@@ -425,10 +419,8 @@ CapiController::connect(const Bytes &m)
     const Bytes b = structure(m, at);
     for (size_t i = 1; i < called.size(); i++)
         digits += char(called[i] & 0x7f);
-    /* The channel that can be called is the last to be used. But without a server the
-       far end knows only that one's port. */
     for (Channel &c : channels)
-        if (usable(c) && (!idle || !direct))
+        if (usable(c)) /* the last one, as calls from there get the first */
             idle = &c;
     if (!idle) {
         reply(m, control, NO_PLCI);

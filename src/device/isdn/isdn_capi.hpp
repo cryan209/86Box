@@ -133,7 +133,6 @@ private:
     uint32_t plci(int index) const { return uint32_t((index + 1) << 8) | uint32_t(number); }
     uint32_t ncci(int index) const { return plci(index) | 0x10000; }
 
-    const bool                      direct; /* the far end is a telephone, not a server */
     std::mutex                      mutex;
     int                             number = 1;
     uint16_t                        serial = 0; /* of messages from here */

@@ -1,5 +1,7 @@
 #include <set>
-// capi_test <hdlc|x75|x75e|x75l|speech|offer|peer> <port>: plays drivers/isdn/hardware/avm/b1.c and a CAPI application
+#include <map>
+#include <functional>
+// capi_test <hdlc|x75|x75e|x75l|speech|offer|two|busy|peer> <port>: plays drivers/isdn/hardware/avm/b1.c and a CAPI application
 #include <86box/isdn.h>
 #include <chrono>
 #include <cstdarg>
@@ -66,7 +68,7 @@ struct Card{isdn_b1_t*d;std::string n;bool pend=false;int up=0,irqs=0,spurious=0
  void poll(){upd();for(int k=0;k<64&&pend;k++){pend=false;irqs++;if(!(in(2)&1)){spurious++;continue;}one();}}
  void one(){uint8_t k=gb();if(k==0x25){CHECK(gw()==1);ncci=gw();window=gw();log+="NEW_NCCI ";return;}if(k==0x26){gw();uint32_t x=gw();log+=x==~0u?"RELEASED ":"FREE_NCCI ";if(x==~0u)gone=true;return;}
   if(k!=0x21&&k!=0x22){printf("odd byte %02x\n",k);fails++;return;}
-  CHECK(gw()==1);B m=gs(),d;if(k==0x22)d=gs();CHECK(g(m,0,2)==m.size());uint8_t c=m[4],s=m[5];uint32_t id=g(m,8,4);char t[40];
+  CHECK(gw()==1);B m=gs(),d;if(k==0x22)d=gs();CHECK(g(m,0,2)==m.size());if(hook){hook(m,d);return;}uint8_t c=m[4],s=m[5];uint32_t id=g(m,8,4);char t[40];
   if(c==0x86){if(s==0x81){outstanding--;conf++;if(g(m,14,2))badinfo++;}else{CHECK(d.size()==g(m,16,2));frames.push_back(d);rx.insert(rx.end(),d.begin(),d.end());
     // the handle is a free one of the 7 buffers registered; some are answered late
     unsigned h=g(m,18,2);CHECK(h<7&&!owed.count(h));owed.insert(h);most=std::max(most,h);if(owed.size()>3){h=*owed.begin();owed.erase(h);msg(0x86,0x83,id,{uint8_t(h),0});}}return;}
@@ -75,12 +77,28 @@ struct Card{isdn_b1_t*d;std::string n;bool pend=false;int up=0,irqs=0,spurious=0
   else switch(c){case 2:{plci=id;cip=g(m,12,2);size_t a=14;called.assign(m.begin()+a+2,m.begin()+a+1+m[a]);a+=1+m[a];caller.assign(m.begin()+a+3,m.begin()+a+1+m[a]);B b{uint8_t(refuse?3:0),0};b.insert(b.end(),bproto.begin(),bproto.end());b.insert(b.end(),{0,0,0,0});msg(2,0x83,id,b);break;}
    case 3:msg(3,0x83,id,{});active=true;break;case 0x82:msg(0x82,0x83,id,{0,0,0});break;case 0x83:msg(0x83,0x83,id,{});down=false;b3=true;break;case 0x87:msg(0x87,0x83,id,{});break;
    case 0x84:b3=false;owed.clear();msg(0x84,0x83,id,{});break;case 4:reason=g(m,12,2);active=false;msg(4,0x83,id,{});down=true;break;}}
- bool b3=false,refuse=false;std::set<unsigned>owed;unsigned most=0;
+ std::function<void(const B&,const B&)>hook;bool b3=false,refuse=false;std::set<unsigned>owed;unsigned most=0;
  void call(const char*no,uint16_t cip){B b{uint8_t(cip),0};size_t l=strlen(no);b.push_back(l+1);b.push_back(0x80);for(size_t i=0;i<l;i++)b.push_back(no[i]);b.insert(b.end(),{0,0,0});b.insert(b.end(),bproto.begin(),bproto.end());b.insert(b.end(),{0,0,0,0});msg(2,0x80,1,b);}
 };
 static B proto(int b1,int b2=1){return {9,uint8_t(b1),0,uint8_t(b2),0,0,0,0,0,0};}
 template<class F>static bool until(double s,std::vector<Card*>v,F f){auto t=C::now();while(since(t)<s){for(auto c:v)c->poll();if(f())return true;usleep(1000);}return false;}
 static B rnd(size_t n){B b(n);for(auto&x:b)x=rand();return b;}
+// a card with several calls, each known by its number: from here the one called, there that or the caller's
+struct Many{Card&c;struct Ch{uint32_t plci=0;bool active=false,b3=false,down=false;int out=0,info=0;uint16_t reason=0;std::vector<B>frames,give;size_t at=0;};
+ std::map<std::string,Ch>ch;std::map<uint16_t,std::string>asked;std::string x75="5562";
+ explicit Many(Card&c):c(c){c.hook=[this](const B&m,const B&d){got(m,d);};}
+ B proto_of(const std::string&n){return n==x75?B{0}:proto(0);}
+ void call(const std::string&n){ch[n]={};asked[c.mn]=n;c.bproto=proto_of(n);c.call(n.c_str(),2);}
+ Ch*of(uint32_t id){for(auto&[n,x]:ch)if(x.plci==(id&0xffff)&&!x.down)return&x;return nullptr;}
+ void got(const B&m,const B&d){auto g=Card::g;uint8_t k=m[4],s=m[5];uint32_t id=g(m,8,4);
+  if(s==0x81){if(k==2){Ch&x=ch[asked[g(m,6,2)]];x.info=g(m,12,2);if(!x.info)x.plci=id;}else if(Ch*x=of(id)){if(k==0x86)x->out--;x->info|=g(m,k==0x86?14:12,2);}return;}
+  if(k==2){size_t a=14;std::string to(m.begin()+a+2,m.begin()+a+1+m[a]);a+=1+m[a];std::string from(m.begin()+a+3,m.begin()+a+1+m[a]);std::string n=from.size()==4&&from[0]=='5'?from:to;
+   printf("rings: plci %x for %s from %s\n",id,to.c_str(),from.c_str());ch[n]={};ch[n].plci=id;B b{0,0},p=proto_of(n);b.insert(b.end(),p.begin(),p.end());b.insert(b.end(),4,0);c.msg(2,0x83,id,b);return;}
+  Ch*x=of(id);if(!x){printf("%02x.%02x for no call %x\n",k,s,id);fails++;return;}
+  switch(k){case 3:x->active=true;c.msg(3,0x83,id,{});break;case 0x82:c.msg(0x82,0x83,id,{0,0,0});break;case 0x83:x->b3=true;c.msg(0x83,0x83,id,{});break;case 0x84:x->b3=false;c.msg(0x84,0x83,id,{});break;
+   case 4:x->reason=g(m,12,2);x->down=true;c.msg(4,0x83,id,{});break;case 0x86:x->frames.push_back(d);c.msg(0x86,0x83,id,{uint8_t(g(m,18,2)),0});break;}}
+ void pump(){for(auto&[n,x]:ch)while(x.b3&&x.at<x.give.size()&&x.out<7){c.ncci=x.plci|0x10000;x.out++;c.data(x.give[x.at++]);}}
+};
 int main(int,char**v){setvbuf(stdout,0,_IOLBF,0);std::string mode=v[1];int P=atoi(v[2]);srand(P);auto T=C::now();
  std::string sa="127.0.0.1:"+std::to_string(P),sb="127.0.0.1:"+std::to_string(P+1);
  isdn_account_t aa{sb.c_str(),"","",P,1};Card a{isdn_b1_open(&aa),"A"};CHECK(a.start());a.reg();usleep(100000);
@@ -91,6 +109,32 @@ int main(int,char**v){setvbuf(stdout,0,_IOLBF,0);std::string mode=v[1];int P=ato
    auto m=[&](const char*w,const std::string&b){std::string t=std::string(w)+" sip:1@"+sa+" SIP/2.0\r\nVia: SIP/2.0/UDP "+sb+";branch=z9hG4bK"+id+"\r\nMax-Forwards: 70\r\nFrom: <sip:2@"+sb+">;tag=f"+id+"\r\nTo: <sip:1@"+sa+">\r\nCall-ID: c"+id+"\r\nCSeq: 1 "+w+"\r\nContact: <sip:2@"+sb+">\r\nContent-Type: application/sdp\r\nContent-Length: "+std::to_string(b.size())+"\r\n\r\n"+b;sendto(s,t.data(),t.size(),0,(sockaddr*)&to,sizeof to);};
    a.cip=0;a.log="";a.down=false;m("INVITE",sdp);until(1,{&a},[&]{return a.cip!=0;});printf("offer %s: cip %d\n",types,a.cip);CHECK(a.cip==cip);until(.3,{&a},[]{return false;});}
   close(s);}
+ else if(mode=="two"){ // both channels are called at once
+  isdn_account_t ab{sa.c_str(),"","",P+1,1};Card b{isdn_b1_open(&ab),"B"};CHECK(b.start());b.reg();usleep(100000);b.msg(5,0x80,1,{0,0,0,0,4,0,1,0,0,0,0,0,0,0});until(.2,{&b},[]{return false;});
+  Many ma{a},mb{b};std::vector<Card*>both{&a,&b};const std::string n1="5561",n2="5562";auto all=[&](auto f){return f(ma.ch[n1])&&f(ma.ch[n2])&&f(mb.ch[n1])&&f(mb.ch[n2]);};
+  auto dial=[&](std::vector<std::string>ns){for(auto&n:ns)ma.call(n);bool ok=until(5,both,[&]{for(auto&n:ns)if(!ma.ch[n].active)return false;return true;});if(ok)for(auto&n:ns)a.msg(0x82,0x80,ma.ch[n].plci,{0});
+   ok=ok&&until(3,both,[&]{for(auto&n:ns)if(!ma.ch[n].b3||!mb.ch[n].b3)return false;return true;});for(auto&n:ns)printf("%s: caller %s, called %s\n",n.c_str(),ma.ch[n].b3?"up":ma.ch[n].down?"refused":"no answer",mb.ch[n].b3?"up":mb.ch[n].plci?"rang":"never rang");return ok;};
+  auto swap=[&](std::vector<std::string>ns,int count){size_t sum=0;for(auto&n:ns)for(auto*m:{&ma,&mb}){auto&x=m->ch[n];x.frames.clear();x.give.clear();x.at=0;for(int i=0;i<count;i++){x.give.push_back(rnd(1+rand()%2048));sum+=x.give.back().size();}}
+   auto t=C::now();until(40,both,[&]{ma.pump();mb.pump();for(auto&n:ns)if(ma.ch[n].frames.size()<size_t(count)||mb.ch[n].frames.size()<size_t(count)||ma.ch[n].out||mb.ch[n].out)return false;return true;});
+   for(auto&n:ns){CHECK(ma.ch[n].frames==mb.ch[n].give);CHECK(mb.ch[n].frames==ma.ch[n].give);CHECK(!ma.ch[n].info&&!mb.ch[n].info);printf("%s: %zu there, %zu back of %d blocks\n",n.c_str(),mb.ch[n].frames.size(),ma.ch[n].frames.size(),count);}printf("%zu octets in all, %.1fs\n",sum,since(t));};
+  if(!dial({n1,n2})){puts("not both");return 1;}
+  CHECK(ma.ch[n1].plci!=ma.ch[n2].plci&&mb.ch[n1].plci!=mb.ch[n2].plci);swap({n1,n2},50);
+  // a third has no channel. One ends and the other goes on, and then its channel takes a new call
+  ma.call("5563");until(.5,both,[]{return false;});CHECK(ma.ch["5563"].info==0x2003);ma.ch.erase("5563");
+  for(auto&n:{n1,n2}){a.msg(4,0x80,ma.ch[n].plci,{0});CHECK(until(3,both,[&]{return ma.ch[n].down&&mb.ch[n].down;}));const std::string o=n==n1?n2:n1;CHECK(!ma.ch[o].down&&!mb.ch[o].down);swap({o},8);until(.3,both,[]{return false;});CHECK(dial({n}));swap({n1,n2},8);}
+  for(auto&n:{n1,n2})b.msg(4,0x80,mb.ch[n].plci,{0});CHECK(until(3,both,[&]{return all([](auto&x){return x.down;});}));
+  a.hook=b.hook=nullptr;isdn_b1_close(b.d);}
+ else if(mode=="busy"){ // two callers ring, a third hears that it is busy. Then one of the two gives up
+  int s=socket(AF_INET,SOCK_DGRAM,0);sockaddr_in me{},to{};me.sin_family=to.sin_family=AF_INET;me.sin_addr.s_addr=to.sin_addr.s_addr=htonl(INADDR_LOOPBACK);me.sin_port=htons(P+1);to.sin_port=htons(P);CHECK(!bind(s,(sockaddr*)&me,sizeof me));fcntl(s,F_SETFL,O_NONBLOCK);
+  int rings=0,gone=0;a.hook=[&](const B&m,const B&){uint32_t id=Card::g(m,8,4);if(m[5]==0x82&&m[4]==2)rings++;if(m[5]==0x82&&m[4]==4){gone++;a.msg(4,0x83,id,{});}};
+  a.msg(5,0x80,1,{0,0,0,0,4,0,1,0,0,0,0,0,0,0});until(.2,{&a},[]{return false;});
+  auto send=[&](const char*w,int n){std::string id=std::to_string(n),b=*w=='I'?"v=0\r\no=- 1 1 IN IP4 127.0.0.1\r\ns=x\r\nc=IN IP4 127.0.0.1\r\nt=0 0\r\nm=audio 9 RTP/AVP 98\r\na=rtpmap:98 CLEARMODE/8000\r\n":"";
+   std::string t=std::string(w)+" sip:1@"+sa+" SIP/2.0\r\nVia: SIP/2.0/UDP "+sb+";branch=z9hG4bK"+id+"\r\nFrom: <sip:2@"+sb+">;tag=f"+id+"\r\nTo: <sip:1@"+sa+">\r\nCall-ID: c"+id+"\r\nCSeq: 1 "+w+"\r\nContact: <sip:2@"+sb+">\r\nContent-Type: application/sdp\r\nContent-Length: "+std::to_string(b.size())+"\r\n\r\n"+b;sendto(s,t.data(),t.size(),0,(sockaddr*)&to,sizeof to);
+   std::string all;until(.3,{&a},[&]{char q[4096];ssize_t k;while((k=recv(s,q,sizeof q,0))>0)all+=std::string(q+8,3)+" ";return false;});printf("%s %d: %s\n",w,n,all.c_str());return all;};
+  CHECK(send("INVITE",1)=="180 ");CHECK(send("INVITE",2)=="180 ");CHECK(rings==2);CHECK(send("INVITE",3)=="486 ");
+  CHECK(send("INVITE",2)=="180 ");CHECK(send("INVITE",1)=="180 ");CHECK(rings==2); // repeated
+  CHECK(send("CANCEL",1)=="200 487 ");CHECK(gone==1);CHECK(send("INVITE",2)=="180 ");CHECK(rings==2);
+  CHECK(send("INVITE",4)=="180 ");CHECK(rings==3);CHECK(send("CANCEL",2)=="200 487 ");CHECK(send("CANCEL",4)=="200 487 ");CHECK(gone==3);CHECK(send("BYE",9)=="481 ");a.hook=nullptr;close(s);}
  else if(mode!="peer"){bool hd=mode!="speech";isdn_account_t ab{sa.c_str(),"","",P+1,1};Card b{isdn_b1_open(&ab),"B"};CHECK(b.start());b.reg();usleep(100000);
   // errors first
   auto refused=[&](B p,int with){a.bproto=p;a.cinfo=0xffff;a.call("1",2);until(1,{&a},[&]{return a.cinfo!=0xffff;});printf("refused with %04x\n",a.cinfo);CHECK(a.cinfo==with);a.cinfo=0xffff;};

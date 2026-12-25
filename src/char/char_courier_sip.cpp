@@ -410,6 +410,8 @@ struct SipLine::Work {
 
     Account            account;
     std::atomic<bool> &bell;
+    Work *const        first; /* whose SIP socket this one uses */
+    Work              *second = nullptr; /* and the other way. Its mutex is locked after this one's */
     std::string        host;
     int                port = 5060;
 
@@ -464,8 +466,8 @@ struct SipLine::Work {
 
     std::thread thread;
 
-    Work(const Account &account, std::atomic<bool> &bell)
-        : account(account), bell(bell), host(account.server), tag(token())
+    Work(const Account &account, std::atomic<bool> &bell, Work *first)
+        : account(account), bell(bell), first(first), host(account.server), tag(token())
     {
         const size_t colon = host.rfind(':');
 
@@ -508,6 +510,40 @@ struct SipLine::Work {
         here                      = own + ":" + std::to_string(ntohs(address.sin_port));
         media_port                = ntohs(own_address(rtp).sin_port);
         return true;
+    }
+
+    /* The same for a second line, once the first one has that. */
+    bool connect_first()
+    {
+        SOCKET      socket;
+        std::string address;
+        std::string place;
+        {
+            std::lock_guard<std::mutex> lock(first->mutex);
+            socket  = first->sip;
+            address = first->own;
+            place   = first->here;
+        }
+        if ((socket == NONE) || place.empty())
+            return false;
+        std::lock_guard<std::mutex> lock(mutex);
+        rtp = open_socket(0);
+        if (rtp == NONE)
+            return false;
+        sip        = socket;
+        own        = address;
+        here       = place;
+        media_port = ntohs(own_address(rtp).sin_port);
+        return true;
+    }
+
+    void disconnect()
+    {
+        if (first)
+            sip = NONE;
+        else
+            close_socket(sip);
+        close_socket(rtp);
     }
 
     /* Requests. */
@@ -1096,21 +1132,40 @@ struct SipLine::Work {
 
     /* The thread. */
 
+    void got(const Message &m)
+    {
+        if (m.status)
+            got_response(m);
+        else if (!m.method.empty() && !m.get("call-id").empty() && !m.get("via").empty())
+            got_request(m);
+    }
+
+    /* True if the second line took it: what is about its calls, and a new one that
+       only it has room for. */
+    bool passed_on(const Message &m)
+    {
+        if (!second || find(m) || (m.get("call-id") == registration.id))
+            return false;
+        std::lock_guard<std::mutex> lock(second->mutex);
+        if (!second->find(m) && ((m.method != "INVITE") || !current || second->current || (second->sip == NONE) || second->stop))
+            return false;
+        second->got(m);
+        return true;
+    }
+
     void receive()
     {
         static constexpr size_t SIZE = 65536;
         std::vector<char>       data(SIZE);
 
         /* On Windows, an answer that nobody listens there is an error for the next one. */
-        for (int i = 0; i < 64; i++) {
-            const int got = int(recv(sip, data.data(), int(SIZE), 0));
-            if (got <= 0)
+        for (int i = 0; (i < 64) && !first; i++) {
+            const int len = int(recv(sip, data.data(), int(SIZE), 0));
+            if (len <= 0)
                 break;
-            const Message m(std::string(data.data(), size_t(got)));
-            if (m.status)
-                got_response(m);
-            else if (!m.method.empty() && !m.get("call-id").empty() && !m.get("via").empty())
-                got_request(m);
+            const Message m(std::string(data.data(), size_t(len)));
+            if (!passed_on(m))
+                got(m);
         }
         for (int i = 0; i < 256; i++) {
             sockaddr_in from {};
@@ -1133,7 +1188,7 @@ struct SipLine::Work {
             return d.waiting && (now - d.first > std::chrono::seconds(32));
         };
 
-        if (!account.user.empty() && account.registers && !stop) {
+        if (!account.user.empty() && !first && !stop) {
             if (resend(registration)) {
                 registration.waiting = false;
                 if (!complained)
@@ -1190,15 +1245,16 @@ struct SipLine::Work {
         registration.id     = token();
         registration.local  = identity() + ";tag=" + tag;
         registration.remote = identity();
-        while (!stop) {
+        while (first && !stop && !connect_first())
+            std::this_thread::sleep_for(Ms(10));
+        while (!first && !stop) {
             sockaddr_in address {};
             if (resolve(host, port, address)) {
                 std::lock_guard<std::mutex> lock(mutex);
                 server = address;
                 if (connect_server())
                     break;
-                close_socket(sip);
-                close_socket(rtp);
+                disconnect();
             } else if (!complained) {
                 complained = true;
                 pclog("%s: no address for the SIP server\n", account.name);
@@ -1235,26 +1291,34 @@ struct SipLine::Work {
             timeval wait {};
             wait.tv_usec = busy ? 5000 : 50000;
             FD_ZERO(&set);
-            FD_SET(sip, &set);
+            if (!first)
+                FD_SET(sip, &set);
             FD_SET(rtp, &set);
-            select(int(std::max(sip, rtp)) + 1, &set, nullptr, nullptr, &wait);
+            select(int(first ? rtp : std::max(sip, rtp)) + 1, &set, nullptr, nullptr, &wait);
         }
         std::lock_guard<std::mutex> lock(mutex);
         bell = false;
-        close_socket(sip);
-        close_socket(rtp);
+        disconnect();
     }
 };
 
-SipLine::SipLine(const Account &account, std::atomic<bool> &bell)
-    : work(new Work(account, bell))
+SipLine::SipLine(const Account &account, std::atomic<bool> &bell, SipLine *first)
+    : work(new Work(account, bell, first ? first->work.get() : nullptr))
 {
+    if (first) {
+        std::lock_guard<std::mutex> lock(first->work->mutex);
+        first->work->second = work.get();
+    }
 }
 
 SipLine::~SipLine()
 {
     quit();
     work->thread.join();
+    if (work->first) {
+        std::lock_guard<std::mutex> lock(work->first->mutex);
+        work->first->second = nullptr;
+    }
 }
 
 void
