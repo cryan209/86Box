@@ -115,7 +115,8 @@ cpq_e15_eisa_id(uint16_t port, void *priv)
  * This models storage only; serial/parallel IRQ or DMA wiring is not yet
  * changed from the donor. */
 static uint8_t cpq_e15_bank, cpq_e15_bank_regs[256][7], cpq_e15_c7b, cpq_e15_dc7b;
-static void *cpq_e15_sio;
+static void *cpq_e15_sio, *cpq_e15_kbc;
+static uint8_t cpq_e15_c6d;
 static uint16_t cpq_e15_uart_base[2];
 static uint8_t cpq_e15_uart_irq[2], cpq_e15_uart_enabled[2];
 
@@ -208,6 +209,29 @@ cpq_e15_lpt_update(void)
     fdc37c6xx_lpt_route(cpq_e15_sio, base, irq, dma, enable);
 }
 
+/* CPQPNTR.CMN describes an independent gate for the auxiliary
+ * interrupt, not for the data port. Keep the KBC's auxiliary data path
+ * intact even when IRQ12 has been made available to another device. */
+static void
+cpq_e15_aux_write(uint16_t port, uint8_t val, void *priv)
+{
+    (void) port;
+    (void) priv;
+    int old_enabled = (cpq_e15_c6d & 3) == 3;
+    int enabled = (val & 3) == 3;
+    cpq_e15_c6d = val;
+    if (cpq_e15_kbc && old_enabled != enabled)
+        kbc_at_set_irq(1, enabled ? 12 : 0xffff, cpq_e15_kbc);
+}
+
+static uint8_t
+cpq_e15_aux_read(uint16_t port, void *priv)
+{
+    (void) port;
+    (void) priv;
+    return cpq_e15_c6d;
+}
+
 static uint8_t cpq_e15_boardread(uint16_t port, void *priv)
 {
     (void)priv;
@@ -239,6 +263,10 @@ static void cpq_e15_boardinstall(void)
 {
     memset(cpq_e15_bank_regs, 0, sizeof(cpq_e15_bank_regs));
     cpq_e15_bank=cpq_e15_c7b=cpq_e15_dc7b=0;
+    /* The power-on strap has not been read from a physical machine;
+       preserve the KBC's normal IRQ12 route until firmware programs C6D. */
+    cpq_e15_c6d = 3;
+    io_sethandler(0xc6d, 1, cpq_e15_aux_read, NULL, NULL, cpq_e15_aux_write, NULL, NULL, NULL);
     if (cpq_e15_sio)
         for (unsigned i = 0; i < 2; i++) {
             cpq_e15_uart_enabled[i] = 0xff;
@@ -419,7 +447,7 @@ machine_at_prosignia300_init(const machine_t *model)
     if (scsi_card_current[0] == SCSI_CARD_INTERNAL)
         device_add(machine_get_scsi_device(machine));
 
-    device_add_params(machine_get_kbc_device(machine), (void *) model->kbc_params);
+    cpq_e15_kbc = device_add_params(machine_get_kbc_device(machine), (void *) model->kbc_params);
     device_add(&integrated_cpu_lapic_device);
     cpq_e15_sio = device_add_params(&fdc37c6xx_device, (void *) FDC37C665);
     device_add(&cpq_e15_nvram_device);
