@@ -188,6 +188,26 @@ static void cpq_e15_uart_update(unsigned bank)
     fdc37c6xx_uart_route(cpq_e15_sio, bank, base, irq, enable);
 }
 
+/* CPQPAR1S.CMN in the original SCU: bank 2 selects 378/278h
+ * and IRQ7/5; bit 0 of C9B enables the decode. The zero DMA
+ * encoding is shared by DMA0 and no DMA, so treat it as disabled
+ * until another register distinguishes the two choices. */
+static void
+cpq_e15_lpt_update(void)
+{
+    if (!cpq_e15_sio)
+        return;
+
+    uint8_t *regs = cpq_e15_bank_regs[2];
+    uint16_t base = regs[3] | ((uint16_t) regs[4] << 8);
+    uint8_t code = regs[6] & 3;
+    uint8_t irq = code == 3 ? 7 : code == 1 ? 5 : 0xff;
+    uint8_t dma_code = cpq_e15_c7b & 0x0f;
+    uint8_t dma = dma_code == 2 ? 1 : dma_code == 6 ? 3 : 0xff;
+    int enable = (irq != 0xff) && ((base == 0x378) || (base == 0x278));
+    fdc37c6xx_lpt_route(cpq_e15_sio, base, irq, dma, enable);
+}
+
 static uint8_t cpq_e15_boardread(uint16_t port, void *priv)
 {
     (void)priv;
@@ -200,12 +220,19 @@ static void cpq_e15_boardwrite(uint16_t port, uint8_t val, void *priv)
 {
     (void)priv;
     if (port==0xc94) cpq_e15_bank=val;
-    else if (port==0xc7b) cpq_e15_c7b=val;
+    else if (port==0xc7b) {
+        cpq_e15_c7b=val;
+        cpq_e15_lpt_update();
+    }
     else if (port==0xdc7b) cpq_e15_dc7b=val;
     else {
         cpq_e15_bank_regs[cpq_e15_bank][port-0xc95]=val;
-        if (port >= 0xc98)
-            cpq_e15_uart_update(cpq_e15_bank);
+        if (port >= 0xc98) {
+            if (cpq_e15_bank == 2)
+                cpq_e15_lpt_update();
+            else
+                cpq_e15_uart_update(cpq_e15_bank);
+        }
     }
 }
 static void cpq_e15_boardinstall(void)
@@ -217,6 +244,7 @@ static void cpq_e15_boardinstall(void)
             cpq_e15_uart_enabled[i] = 0xff;
             cpq_e15_uart_update(i);
         }
+    cpq_e15_lpt_update();
     io_sethandler(0xc94, 8, cpq_e15_boardread, NULL, NULL, cpq_e15_boardwrite, NULL, NULL, NULL);
     io_sethandler(0xc7b, 1, cpq_e15_boardread, NULL, NULL, cpq_e15_boardwrite, NULL, NULL, NULL);
     io_sethandler(0xdc7b, 1, cpq_e15_boardread, NULL, NULL, cpq_e15_boardwrite, NULL, NULL, NULL);
