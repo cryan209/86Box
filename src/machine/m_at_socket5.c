@@ -37,6 +37,7 @@
 #include <86box/scsi_ncr53c8xx.h>
 #include <86box/scsi.h>
 #include <86box/eisa.h>
+#include <86box/dma.h>
 #include <86box/sio.h>
 #include <86box/video.h>
 #include <86box/machine.h>
@@ -383,6 +384,9 @@ machine_at_prosignia300_init(const machine_t *model)
 
     device_add(&i430nx_device);
     device_add(&sio_zb_device);
+    /* The EISA board needs the extended DMA registers beyond those
+       installed by the PCI/ISA SIO compatibility device. */
+    dma_eisa_init();
     cpq_e15_pirq_install();
     if (scsi_card_current[0] == SCSI_CARD_INTERNAL)
         device_add(machine_get_scsi_device(machine));
