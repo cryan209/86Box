@@ -35,12 +35,373 @@
 #include <86box/flash.h>
 #include <86box/nvr.h>
 #include <86box/scsi_ncr53c8xx.h>
+#include <86box/scsi.h>
+#include <86box/eisa.h>
 #include <86box/sio.h>
 #include <86box/video.h>
 #include <86box/machine.h>
 #include <86box/ioapic_routes.h>
 #include <86box/sound.h>
 #include <86box/network.h>
+
+/* Compaq management port, partial model:
+ * the indexed management port has only an idle status and a byte latch.
+ * No security, reset, SMBus or GPIO behavior is inferred. */
+static uint8_t cpq_e15_cm_idx, cpq_e15_cm_regs[256];
+static uint8_t cpq_e15_cm_eeprom[512], cpq_e15_cm_ready, cpq_e15_cm_reply;
+
+static uint8_t
+cpq_e15_cm_read(uint16_t port, void *priv)
+{
+    (void) priv;
+    if (!(port & 1))
+        return cpq_e15_cm_ready ? 1 : 0; /* bit 0 output ready; bit 1 input busy */
+    if (cpq_e15_cm_ready) {
+        cpq_e15_cm_ready = 0;
+        return cpq_e15_cm_reply;
+    }
+    return cpq_e15_cm_regs[cpq_e15_cm_idx];
+}
+
+static void
+cpq_e15_cm_write(uint16_t port, uint8_t val, void *priv)
+{
+    (void) priv;
+    if (port & 1) {
+        cpq_e15_cm_regs[cpq_e15_cm_idx] = val;
+        /* Inferred word-addressed EEPROM transactions (486G 98d8-9a71).
+           The ROM sets E2 = word index, E3/E4 = high/low bytes,
+           E1=6 to read; E1=5 commits. Erased contents, volatile in lab. */
+        if (cpq_e15_cm_idx == 0xe1 && val == 5) {
+            unsigned i = (unsigned) cpq_e15_cm_regs[0xe2] * 2;
+            cpq_e15_cm_eeprom[i] = cpq_e15_cm_regs[0xe4];
+            cpq_e15_cm_eeprom[i + 1] = cpq_e15_cm_regs[0xe3];
+        }
+    } else {
+        cpq_e15_cm_idx = val;
+        if (cpq_e15_cm_regs[0xe1] == 6 &&
+            (val == 0x63 || val == 0x64)) {
+            unsigned i = (unsigned) cpq_e15_cm_regs[0xe2] * 2;
+            cpq_e15_cm_reply = cpq_e15_cm_eeprom[i + (val == 0x63)];
+            cpq_e15_cm_ready = 1;
+        } else if (val == 0xad || val == 0xae) {
+            cpq_e15_cm_ready = 0;
+        }
+    }
+}
+
+static void
+cpq_e15_management_init(void)
+{
+    cpq_e15_cm_idx = cpq_e15_cm_ready = cpq_e15_cm_reply = 0;
+    memset(cpq_e15_cm_regs, 0, sizeof(cpq_e15_cm_regs));
+    memset(cpq_e15_cm_eeprom, 0xff, sizeof(cpq_e15_cm_eeprom));
+    io_sethandler(0xc50, 2, cpq_e15_cm_read, NULL, NULL,
+                  cpq_e15_cm_write, NULL, NULL, NULL);
+}
+
+static uint8_t
+cpq_e15_eisa_id(uint16_t port, void *priv)
+{
+    (void) priv;
+    return eisa_slot_id(0, port & 3);
+}
+
+
+/* Compaq board registers used by E15 initialization and the SCU
+ * resource descriptors. C94 selects a register group, C98..C9B are
+ * its four byte registers. C7B and DC7B are independent control latches.
+ * This models storage only; serial/parallel IRQ or DMA wiring is not yet
+ * changed from the donor. */
+static uint8_t cpq_e15_bank, cpq_e15_bank_regs[256][7], cpq_e15_c7b, cpq_e15_dc7b;
+static void *cpq_e15_sio;
+static uint16_t cpq_e15_uart_base[2];
+static uint8_t cpq_e15_uart_irq[2], cpq_e15_uart_enabled[2];
+
+/* E15 PCI interrupt steering. Original ROM F000:8C3F-8DA6 and
+ * CA37 use indexed ports C00-C02. The exact zero-based link wiring
+ * is stored at F000:C95E (raw ROM offset 1C95E). The PCI core uses
+ * one-based routing IDs, so index n corresponds to route n+1.
+ * Register C02 is retained, but its electrical semantics are unknown. */
+static uint8_t cpq_e15_pirq_sel, cpq_e15_pirq[8], cpq_e15_pirq_ctrl;
+
+static uint8_t
+cpq_e15_pirq_read(uint16_t port, void *priv)
+{
+    (void) priv;
+    if (port == 0xc00)
+        return cpq_e15_pirq_sel;
+    if (port == 0xc01)
+        return cpq_e15_pirq[cpq_e15_pirq_sel & 7];
+    return cpq_e15_pirq_ctrl;
+}
+
+static void
+cpq_e15_pirq_write(uint16_t port, uint8_t val, void *priv)
+{
+    (void) priv;
+    if (port == 0xc00)
+        cpq_e15_pirq_sel = val & 7;
+    else if (port == 0xc01) {
+        unsigned int link = cpq_e15_pirq_sel;
+        cpq_e15_pirq[link] = val;
+        pci_set_irq_level(link + 1, 1);
+        pci_set_irq_routing(link + 1, (val & 1) ? PCI_IRQ_DISABLED : val >> 4);
+    } else {
+        cpq_e15_pirq_ctrl = val;
+    }
+}
+
+static void
+cpq_e15_pirq_install(void)
+{
+    cpq_e15_pirq_sel = cpq_e15_pirq_ctrl = 0;
+    memset(cpq_e15_pirq, 1, sizeof(cpq_e15_pirq));
+    for (unsigned int link = 0; link < 8; link++) {
+        pci_set_irq_level(link + 1, 1);
+        pci_set_irq_routing(link + 1, PCI_IRQ_DISABLED);
+    }
+    io_sethandler(0xc00, 3, cpq_e15_pirq_read, NULL, NULL,
+                  cpq_e15_pirq_write, NULL, NULL, NULL);
+}
+
+/* Native SCU CPQSER1M/CPQSER2M describe bank 0/1 address and IRQ.
+ * E15 POST F000:1DC2 temporarily clears C9B bit0 while checking
+ * for another UART. The board must actually remove the decode. */
+static void cpq_e15_uart_update(unsigned bank)
+{
+    if (!cpq_e15_sio || bank > 1)
+        return;
+    uint8_t *regs = cpq_e15_bank_regs[bank];
+    uint16_t base = regs[3] | ((uint16_t)regs[4] << 8);
+    uint8_t code = regs[6] & 7;
+    uint8_t irq = code == 1 ? 4 : code == 3 ? 3 : code == 5 ? 5 : 0;
+    uint8_t enable = irq != 0 && (base == 0x3f8 || base == 0x2f8 ||
+                                     base == 0x3e8 || base == 0x2e8);
+    if (cpq_e15_uart_base[bank] == base && cpq_e15_uart_irq[bank] == irq &&
+        cpq_e15_uart_enabled[bank] == enable)
+        return;
+    cpq_e15_uart_base[bank] = base;
+    cpq_e15_uart_irq[bank] = irq;
+    cpq_e15_uart_enabled[bank] = enable;
+    fdc37c6xx_uart_route(cpq_e15_sio, bank, base, irq, enable);
+}
+
+static uint8_t cpq_e15_boardread(uint16_t port, void *priv)
+{
+    (void)priv;
+    if (port==0xc94) return cpq_e15_bank;
+    if (port==0xc7b) return cpq_e15_c7b;
+    if (port==0xdc7b) return cpq_e15_dc7b;
+    return cpq_e15_bank_regs[cpq_e15_bank][port-0xc95];
+}
+static void cpq_e15_boardwrite(uint16_t port, uint8_t val, void *priv)
+{
+    (void)priv;
+    if (port==0xc94) cpq_e15_bank=val;
+    else if (port==0xc7b) cpq_e15_c7b=val;
+    else if (port==0xdc7b) cpq_e15_dc7b=val;
+    else {
+        cpq_e15_bank_regs[cpq_e15_bank][port-0xc95]=val;
+        if (port >= 0xc98)
+            cpq_e15_uart_update(cpq_e15_bank);
+    }
+}
+static void cpq_e15_boardinstall(void)
+{
+    memset(cpq_e15_bank_regs, 0, sizeof(cpq_e15_bank_regs));
+    cpq_e15_bank=cpq_e15_c7b=cpq_e15_dc7b=0;
+    if (cpq_e15_sio)
+        for (unsigned i = 0; i < 2; i++) {
+            cpq_e15_uart_enabled[i] = 0xff;
+            cpq_e15_uart_update(i);
+        }
+    io_sethandler(0xc94, 8, cpq_e15_boardread, NULL, NULL, cpq_e15_boardwrite, NULL, NULL, NULL);
+    io_sethandler(0xc7b, 1, cpq_e15_boardread, NULL, NULL, cpq_e15_boardwrite, NULL, NULL, NULL);
+    io_sethandler(0xdc7b, 1, cpq_e15_boardread, NULL, NULL, cpq_e15_boardwrite, NULL, NULL, NULL);
+}
+
+/* E15 ASR board timer experiment. Firmware F000:2754 programs
+ * binary counter 0, LSB/MSB, mode 4 (38h), loads EFFFh, waits, then
+ * latches count with D2h and reads the two bytes. Its accepted decrement
+ * is 2 through 7. Use a continuously falling 18.2065Hz counter (PIT
+ * clock divided by 65536), not a fixed POST result. Gate/output/reset
+ * routing and other channels remain unmodeled. */
+static uint16_t cpq_asr_reload, cpq_asr_latch;
+static uint8_t cpq_asr_access, cpq_asr_write_hi, cpq_asr_read_hi, cpq_asr_latched;
+static uint8_t cpq_asr_running;
+static uint64_t cpq_asr_start;
+
+static uint16_t cpq_asr_count(void)
+{
+    if (!cpq_asr_running)
+        return cpq_asr_reload;
+    const double cycles_per_us = (double)TIMER_USEC / 4294967296.0;
+    if (cycles_per_us <= 0 || tsc < cpq_asr_start)
+        return cpq_asr_reload;
+    const uint64_t elapsed = (uint64_t)((double)(tsc - cpq_asr_start) /
+                                      cycles_per_us * (1193182.0 / 65536.0) / 1000000.0);
+    const uint32_t reload = cpq_asr_reload ? cpq_asr_reload : 65536;
+    return elapsed >= reload ? 0 : (uint16_t)(reload - elapsed);
+}
+
+static uint8_t cpq_asr_read(uint16_t port, void *priv)
+{
+    (void)priv;
+    if (port != 0xcd8)
+        return 0xff;
+    uint16_t value = cpq_asr_latched ? cpq_asr_latch : cpq_asr_count();
+    uint8_t high = cpq_asr_access == 2 || (cpq_asr_access == 3 && cpq_asr_read_hi);
+    uint8_t ret = high ? value >> 8 : value & 255;
+    if (cpq_asr_access == 3)
+        cpq_asr_read_hi ^= 1;
+    if (cpq_asr_access != 3 || !cpq_asr_read_hi)
+        cpq_asr_latched = 0;
+    return ret;
+}
+
+static void cpq_asr_write(uint16_t port, uint8_t val, void *priv)
+{
+    (void)priv;
+    if (port == 0xcdb) {
+        /* Counter 0 read-back count latch (D2h), or direct latch command. */
+        if ((val & 0xc0) == 0xc0) {
+            if ((val & 0x22) == 0x02) {
+                cpq_asr_latch = cpq_asr_count();
+                cpq_asr_latched = 1;
+                cpq_asr_read_hi = 0;
+            }
+        } else if (!(val & 0xc0)) {
+            if (!(val & 0x30)) {
+                cpq_asr_latch = cpq_asr_count();
+                cpq_asr_latched = 1;
+                cpq_asr_read_hi = 0;
+            } else {
+                cpq_asr_access = (val >> 4) & 3;
+                cpq_asr_write_hi = cpq_asr_read_hi = cpq_asr_latched = 0;
+                cpq_asr_running = 0;
+            }
+        }
+    } else if (port == 0xcd8) {
+        if (cpq_asr_access == 3 && !cpq_asr_write_hi) {
+            cpq_asr_reload = val;
+            cpq_asr_write_hi = 1;
+            return;
+        }
+        if (cpq_asr_access == 2 || cpq_asr_access == 3)
+            cpq_asr_reload = (cpq_asr_reload & 0xff) | ((uint16_t)val << 8);
+        else
+            cpq_asr_reload = val;
+        cpq_asr_start = tsc;
+        cpq_asr_running = 1;
+        cpq_asr_write_hi = 0;
+    }
+}
+
+static void cpq_asr_install(void)
+{
+    cpq_asr_reload = cpq_asr_latch = 0;
+    cpq_asr_access = cpq_asr_write_hi = cpq_asr_read_hi = cpq_asr_latched = cpq_asr_running = 0;
+    io_sethandler(0xcd8, 1, cpq_asr_read, NULL, NULL, cpq_asr_write, NULL, NULL, NULL);
+    io_sethandler(0xcdb, 1, NULL, NULL, NULL, cpq_asr_write, NULL, NULL, NULL);
+}
+
+/* E15 board's paged configuration RAM. Original firmware helpers at
+ * F000:C53E/C557 select an 8-bit page with OUT 0820h and read/write
+ * one byte in 0800h..081Fh. All 256 pages are accessible (8192 bytes).
+ * Erased starting state, with native guest writes read back unmodified. */
+static uint8_t cpq_e15_nvram[8192], cpq_e15_nvpage;
+static uint8_t cpq_e15_nvread(uint16_t port, void *priv)
+{
+    (void)priv;
+    uint8_t val = port == 0x820 ? cpq_e15_nvpage :
+        cpq_e15_nvram[((unsigned)cpq_e15_nvpage << 5) | (port & 31)];
+    return val;
+}
+static void cpq_e15_nvwrite(uint16_t port, uint8_t val, void *priv)
+{
+    (void)priv;
+    if (port == 0x820) cpq_e15_nvpage = val;
+    else cpq_e15_nvram[((unsigned)cpq_e15_nvpage << 5) | (port & 31)] = val;
+}
+static void
+cpq_e15_nvsave(void *priv)
+{
+    (void) priv;
+    FILE *fp = nvr_fopen("prosignia300-eisa.nvr", "wb");
+    if (fp) {
+        fwrite(cpq_e15_nvram, 1, sizeof(cpq_e15_nvram), fp);
+        fclose(fp);
+    }
+}
+
+static void *
+cpq_e15_nvinit(const device_t *info)
+{
+    (void) info;
+    memset(cpq_e15_nvram, 0, sizeof(cpq_e15_nvram));
+    cpq_e15_nvpage = 0;
+    FILE *fp = nvr_fopen("prosignia300-eisa.nvr", "rb");
+    if (fp) {
+        if (fread(cpq_e15_nvram, 1, sizeof(cpq_e15_nvram), fp) != sizeof(cpq_e15_nvram))
+            memset(cpq_e15_nvram, 0, sizeof(cpq_e15_nvram));
+        fclose(fp);
+    }
+    io_sethandler(0x800, 0x21, cpq_e15_nvread, NULL, NULL, cpq_e15_nvwrite, NULL, NULL, NULL);
+    return cpq_e15_nvram;
+}
+
+static const device_t cpq_e15_nvram_device = {
+    .name = "Compaq EISA configuration RAM",
+    .internal_name = "cpq_e15_nvram",
+    .init = cpq_e15_nvinit,
+    .close = cpq_e15_nvsave
+};
+
+int
+machine_at_prosignia300_init(const machine_t *model)
+{
+    int ret = bios_load_linear("roms/machines/prosignia300/CPQ053X0.BIN",
+                              0x000e0000, 131072, 0);
+    if (bios_only || !ret)
+        return ret;
+
+    machine_at_common_init(model);
+    pci_init(PCI_CONFIG_TYPE_1);
+    pci_register_slot(0x00, PCI_CARD_NORTHBRIDGE, 0, 0, 0, 0);
+    pci_register_slot(0x0f, PCI_CARD_SOUTHBRIDGE, 0, 0, 0, 0);
+    pci_register_slot(0x0b, PCI_CARD_NETWORK, 0, 2, 0, 0);
+    pci_register_slot(0x0c, PCI_CARD_SCSI, 1, 0, 0, 0);
+    /* Slot 4 shares EISA and PCI; exclusivity still needs a board option. */
+    pci_register_slot(0x0e, PCI_CARD_NORMAL, 5, 6, 5, 6);
+    pci_register_slot(0x0d, PCI_CARD_NORMAL, 7, 8, 7, 8);
+    eisa_init(4);
+    uint8_t id[4];
+    eisa_make_id(id, "CPQ", 0x0541, 0);
+    eisa_set_board_id(id);
+    io_sethandler(0xc80, 4, cpq_e15_eisa_id, NULL, NULL, NULL, NULL, NULL, NULL);
+
+    device_add(&i430nx_device);
+    device_add(&sio_zb_device);
+    cpq_e15_pirq_install();
+    if (scsi_card_current[0] == SCSI_CARD_INTERNAL)
+        device_add(machine_get_scsi_device(machine));
+
+    device_add_params(machine_get_kbc_device(machine), (void *) model->kbc_params);
+    device_add(&integrated_cpu_lapic_device);
+    cpq_e15_sio = device_add_params(&fdc37c6xx_device, (void *) FDC37C665);
+    device_add(&cpq_e15_nvram_device);
+    cpq_e15_boardinstall();
+    cpq_e15_management_init();
+    cpq_asr_install();
+
+    if (gfxcard[0] == VID_INTERNAL)
+        device_add(machine_get_vid_device(machine));
+    if (net_cards_conf[0].device_num == NET_INTERNAL)
+        device_add(machine_get_net_device(machine));
+
+    return ret;
+}
 
 /* i430NX */
 int

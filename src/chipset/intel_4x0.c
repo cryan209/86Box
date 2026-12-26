@@ -61,6 +61,7 @@ typedef struct i4x0_t {
     uint8_t    pad0;
     uint8_t    drb_row0_empty;
     uint8_t    drb_written[8];
+    uint8_t    cpq_strap_cursor;
     uint8_t    regs[256];
     uint8_t    regs_locked[256];
     uint8_t    mem_state[256];
@@ -410,6 +411,18 @@ i4x0_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
 
     if (func > 0)
         return;
+
+    /* E15's F000:4922 writes 0x00470047 to PCI 0:0.0:40h,
+       then repeats reads to select board strap bytes. Current donor has
+       no such register. 4Fh is native firmware table entry for 90/60MHz.
+       Only this opt-in lab experiment supplies the first byte; the rest
+       of the board's strap stream remains unknown. */
+    if ((machines[machine].init == machine_at_prosignia300_init) &&
+        dev->type == INTEL_430NX && (addr == 0x40 || addr == 0x42)) {
+        if (val == 0x47)
+            dev->cpq_strap_cursor = 0;
+        return;
+    }
 
     if (func == 0)
         switch (addr) {
@@ -1234,6 +1247,10 @@ i4x0_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
                 }
                 break;
             case 0x72: /* SMRAM */
+                if (dev->type == INTEL_430NX && (machines[machine].init == machine_at_prosignia300_init)) {
+                    /* Provisional Compaq B000 aperture fixed selection. */
+                    val = (val & 0xfc) | 3;
+                }
                 if (dev->type <= INTEL_420ZX)
                     break;
 
@@ -1758,6 +1775,32 @@ i4x0_read(int func, int addr, UNUSED(int len), void *priv)
             i4x0_ecc_no_modules(dev);
 
         ret = regs[addr];
+        /* E15 treats the last row boundary as inclusive: its native
+           1000:42D1 size helper increments DRB67 before subtraction.
+           The generic donor stores all boundaries as exclusive.
+           Expose the final inclusive value in this opt-in lab mode. */
+        if ((machines[machine].init == machine_at_prosignia300_init) &&
+            dev->type == INTEL_430NX && addr == 0x67 && ret)
+            ret--;
+        if ((machines[machine].init == machine_at_prosignia300_init) &&
+            dev->type == INTEL_430NX && addr == 0x40) {
+            if (dev->cpq_strap_cursor == 0)
+                ret = 0x4f;
+            /* Experimental 32 MiB layout: DRB 4,8,...32 MiB
+               (four pairs of 4 MiB SIMMs). E15's 1000:4254 table
+               decodes size 4, strap 3 as 60 ns. Model matched pairs;
+               keep unverified secondary board byte unchanged. */
+            /* The original native SCU-generated P revision record
+               contains FF at byte 5 (unknown revision). Test a read-only
+               absent revision strap consistent with that record. */
+            else if (dev->cpq_strap_cursor == 1)
+                ret = 0xff;
+            else if (dev->cpq_strap_cursor >= 2 &&
+                     dev->cpq_strap_cursor <= 4)
+                ret = 0x33;
+            if (dev->cpq_strap_cursor < 255)
+                dev->cpq_strap_cursor++;
+        }
         /* Special behavior for 440FX register 0x93 which is basically TRC in PCI space
            with the addition of bits 3 and 0. */
         if ((func == 0) && (addr == 0x93) && ((dev->type == INTEL_440FX) || (dev->type == INTEL_440LX) || (dev->type == INTEL_440EX)))
@@ -1811,7 +1854,7 @@ i4x0_reset(void *priv)
         i4x0_write(0, 0x72, 1, 0x02, priv);
     } else if (dev->type >= INTEL_430LX) {
         dev->regs[0x72] &= 0xf7; /* Forcibly unlock the SMRAM register. */
-        i4x0_write(0, 0x72, 1, 0x00, priv);
+        i4x0_write(0, 0x72, 1, (dev->type == INTEL_430NX && (machines[machine].init == machine_at_prosignia300_init)) ? 0x03 : 0x00, priv);
     } else {
         dev->regs[0x57] &= 0xef; /* Forcibly unlock the SMRAM register. */
         i4x0_write(0, 0x57, 1, 0x02, priv);
@@ -1846,7 +1889,6 @@ i4x0_init(const device_t *info)
     dev->smram_high = smram_add();
 
     dev->type = info->local & 0xff;
-
     regs = (uint8_t *) dev->regs;
 
     regs[0x00] = 0x86;
@@ -2175,7 +2217,7 @@ i4x0_init(const device_t *info)
     if (dev->type >= INTEL_430FX)
         i4x0_write(0, 0x72, 1, 0x02, dev);
     else if (dev->type >= INTEL_430LX)
-        i4x0_write(0, 0x72, 1, 0x00, dev);
+        i4x0_write(0, 0x72, 1, (dev->type == INTEL_430NX && (machines[machine].init == machine_at_prosignia300_init)) ? 0x03 : 0x00, dev);
     else
         i4x0_write(0, 0x57, 1, 0x02, dev);
 

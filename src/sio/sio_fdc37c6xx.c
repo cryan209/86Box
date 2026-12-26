@@ -47,6 +47,19 @@ typedef struct fdc37c6xx_t {
     lpt_t    *lpt;
 } fdc37c6xx_t;
 
+/* Board-specific UART routing: board-specific decoder selects the
+ * existing real UART, rather than creating a duplicate device. */
+void
+fdc37c6xx_uart_route(void *priv, unsigned port, uint16_t addr, uint8_t irq, int enable)
+{
+    fdc37c6xx_t *dev = priv;
+    if (!dev || port >= 2)
+        return;
+    serial_remove(dev->uart[port]);
+    if (enable)
+        serial_setup(dev->uart[port], addr, irq);
+}
+
 static void
 set_com34_addr(fdc37c6xx_t *dev)
 {

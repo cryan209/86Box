@@ -2435,6 +2435,9 @@ read_p1(atkbc_t *dev)
     else
         ret             = machine_get_p1(dev->p1 & 0xfc) | (dev->p1 & 0x03);
 
+    /* The E15 maintenance-switch input is high in the normal position. */
+    if (machines[machine].init == machine_at_prosignia300_init)
+        ret |= 0x04;
     dev->p1 = ((dev->p1 + 1) & 0x03) | (dev->p1 & 0xfc);
 
     return ret;

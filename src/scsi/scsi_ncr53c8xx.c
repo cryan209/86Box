@@ -42,6 +42,7 @@
 #include <86box/scsi.h>
 #include <86box/scsi_device.h>
 #include <86box/scsi_ncr53c8xx.h>
+#include <86box/machine.h>
 
 #define NCR53C8XX_SDMS3_ROM "roms/scsi/ncr53c8xx/NCR307.BIN"
 #define SYM53C8XX_SDMS4_ROM "roms/scsi/ncr53c8xx/8xx_64.rom"
@@ -206,6 +207,7 @@ typedef enum {
 } scsi_state_t;
 
 typedef struct ncr53c8xx_t {
+    uint8_t cpq_cable_strap;
     char          nvr_path[64];
     uint8_t       pci_slot;
     uint8_t       chip, wide, chip_type;
@@ -1817,6 +1819,9 @@ ncr53c8xx_reg_readb(ncr53c8xx_t *dev, uint32_t offset)
                     tmp |= 0x02;
             }
 
+            /* ProSignia internal SCSI cable present on GPIO0. */
+            if (dev->cpq_cable_strap && (dev->gpcntl & 0x1f) == 3)
+                tmp &= ~1;
             ncr53c8xx_log("NCR 810: Read GPREG %02X\n", tmp);
             return tmp;
         case 0x08: /* Revision ID */
@@ -2556,6 +2561,7 @@ ncr53c8xx_init(const device_t *info)
 
     dev->chip_rev = 0;
     dev->chip     = info->local & 0xff;
+    dev->cpq_cable_strap = (machines[machine].init == machine_at_prosignia300_init) && (info->local & 0x8000);
 
     if ((dev->chip != CHIP_810) && (dev->chip != CHIP_820) && !(info->local & 0x8000)) {
         dev->has_bios = device_get_config_int("bios");
