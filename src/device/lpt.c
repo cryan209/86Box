@@ -774,9 +774,14 @@ lpt_write(const uint16_t port, const uint8_t val, void *priv)
             dev->strobe     = val & 0x01;
             dev->autofeed   = val & 0x02;
             dev->enable_irq = val & 0x10;
-            if (!(val & 0x10) && (dev->irq != 0xff))
-                picintc(1 << dev->irq);
-            dev->irq_state  = 0;
+            if (!(val & 0x10) && (dev->irq != 0xff)) {
+                if (dev->board_irq_level)
+                    picintclevel(1 << dev->irq, &dev->irq_state);
+                else
+                    picintc(1 << dev->irq);
+            }
+            if (!dev->board_irq_level)
+                dev->irq_state = 0;
             lpt_char_check_ack(dev);
             break;
 
@@ -946,6 +951,8 @@ lpt_read_status(lpt_t *dev)
             picintclevel(1 << dev->irq, &dev->irq_state);
         dev->irq_state = 0;
     }
+    if (dev->board_irq_level && !dev->ext && !dev->epp && !dev->ecp && (dev->irq != 0xff))
+        picintclevel(1 << dev->irq, &dev->irq_state);
     if (dev->epp || dev->ecp) {
         low_bits = lpt_is_epp(dev) ? 0x02 : 0x03;
         if (lpt_get_ctrl_raw(dev) & 0x10)
@@ -1149,7 +1156,7 @@ lpt_irq(void *priv, const int raise)
 
     if (dev->enable_irq) {
         if (dev->irq != 0xff) {
-            if (dev->ext || dev->epp) {
+            if (dev->ext || dev->epp || dev->board_irq_level) {
                 if (raise)
                     picintlevel(1 << dev->irq, &dev->irq_state);
                 else
@@ -1162,11 +1169,11 @@ lpt_irq(void *priv, const int raise)
             }
         }
 
-        if (!(dev->ext || dev->epp) || (dev->irq == 0xff))
+        if (!(dev->ext || dev->epp || dev->board_irq_level) || (dev->irq == 0xff))
             dev->irq_state = raise;
     } else {
         if (dev->irq != 0xff) {
-            if (dev->ext || dev->epp)
+            if (dev->ext || dev->epp || dev->board_irq_level)
                 picintclevel(1 << dev->irq, &dev->irq_state);
             else
                 picintc(1 << dev->irq);
@@ -1288,6 +1295,21 @@ lpt_port_irq(lpt_t *dev, const uint8_t irq)
     lpt_log("Port %i IRQ = %02X\n", dev->id, irq);
 }
 
+/* Some board decoders select a shared, level-held ACK interrupt
+ * independently from the parallel data mode. The status read releases
+ * the latch, and disabling or rerouting the board clears the old source. */
+void
+lpt_set_board_irq_level(lpt_t *dev, const uint8_t level)
+{
+    if (dev->board_irq_level == !!level)
+        return;
+    if (dev->board_irq_level && (dev->irq != 0xff))
+        picintclevel(1 << dev->irq, &dev->irq_state);
+    else if (!dev->ext && !dev->epp)
+        dev->irq_state = 0;
+    dev->board_irq_level = !!level;
+}
+
 void
 lpt_port_dma(lpt_t *dev, const uint8_t dma)
 {
@@ -1358,6 +1380,7 @@ static void
 lpt_copy_config_state(lpt_t *dst, const lpt_t *src)
 {
     dst->irq              = src->irq;
+    dst->board_irq_level  = src->board_irq_level;
     dst->dma              = src->dma;
     dst->ext              = src->ext;
     dst->epp              = src->epp;

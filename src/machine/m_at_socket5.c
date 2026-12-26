@@ -22,6 +22,7 @@
 #include <86box/io.h>
 #include <86box/rom.h>
 #include <86box/pci.h>
+#include <86box/pic.h>
 #include <86box/device.h>
 #include <86box/chipset.h>
 #include <86box/fdc_ext.h>
@@ -119,6 +120,8 @@ static void *cpq_e15_sio, *cpq_e15_kbc;
 static uint8_t cpq_e15_c6d;
 static uint16_t cpq_e15_uart_base[2];
 static uint8_t cpq_e15_uart_irq[2], cpq_e15_uart_enabled[2];
+static uint8_t cpq_e15_lpt_irq = 0xff, cpq_e15_lpt_dma = 0xff;
+static uint16_t cpq_e15_lpt_base;
 
 /* E15 PCI interrupt steering. Original ROM F000:8C3F-8DA6 and
  * CA37 use indexed ports C00-C02. The exact zero-based link wiring
@@ -167,6 +170,32 @@ cpq_e15_pirq_install(void)
                   cpq_e15_pirq_write, NULL, NULL, NULL);
 }
 
+/* CPQSER1M/CPQPAR1S bank 3, C9B bits 0..3 specify the
+ * trigger modes for IRQ4, IRQ3, IRQ5 and IRQ7. Apply them to the
+ * active embedded routes only; unrelated PCI/EISA IRQs retain the
+ * values installed by their own resource configuration. */
+static void
+cpq_e15_trigger_update(void)
+{
+    uint8_t used = 0;
+    for (unsigned i = 0; i < 2; i++) {
+        if (cpq_e15_uart_enabled[i] == 1)
+            used |= 1 << cpq_e15_uart_irq[i];
+    }
+    if (cpq_e15_lpt_irq != 0xff)
+        used |= 1 << cpq_e15_lpt_irq;
+
+    const uint8_t reg = cpq_e15_bank_regs[3][6];
+    const uint8_t level = ((reg & 1) << 4) | ((reg & 2) << 2) |
+                          ((reg & 4) << 3) | ((reg & 8) << 4);
+    const uint8_t old = pic_elcr_read(0x4d0, &pic);
+    const uint8_t next = (old & ~used) | (level & used);
+    if (next != old)
+        pic_elcr_write(0x4d0, next, &pic);
+    if (cpq_e15_lpt_irq != 0xff)
+        fdc37c6xx_lpt_irq_level(cpq_e15_sio, !!(level & (1 << cpq_e15_lpt_irq)));
+}
+
 /* Native SCU CPQSER1M/CPQSER2M describe bank 0/1 address and IRQ.
  * E15 POST F000:1DC2 temporarily clears C9B bit0 while checking
  * for another UART. The board must actually remove the decode. */
@@ -187,6 +216,7 @@ static void cpq_e15_uart_update(unsigned bank)
     cpq_e15_uart_irq[bank] = irq;
     cpq_e15_uart_enabled[bank] = enable;
     fdc37c6xx_uart_route(cpq_e15_sio, bank, base, irq, enable);
+    cpq_e15_trigger_update();
 }
 
 /* CPQPAR1S.CMN in the original SCU: bank 2 selects 378/278h
@@ -206,7 +236,15 @@ cpq_e15_lpt_update(void)
     uint8_t dma_code = cpq_e15_c7b & 0x0f;
     uint8_t dma = dma_code == 2 ? 1 : dma_code == 6 ? 3 : 0xff;
     int enable = (irq != 0xff) && ((base == 0x378) || (base == 0x278));
-    fdc37c6xx_lpt_route(cpq_e15_sio, base, irq, dma, enable);
+    const uint8_t active_irq = enable ? irq : 0xff;
+    if ((cpq_e15_lpt_base != base) || (cpq_e15_lpt_irq != active_irq) ||
+        (cpq_e15_lpt_dma != dma)) {
+        fdc37c6xx_lpt_route(cpq_e15_sio, base, irq, dma, enable);
+        cpq_e15_lpt_base = base;
+        cpq_e15_lpt_irq = active_irq;
+        cpq_e15_lpt_dma = dma;
+    }
+    cpq_e15_trigger_update();
 }
 
 /* CPQPNTR.CMN describes an independent gate for the auxiliary
@@ -254,6 +292,8 @@ static void cpq_e15_boardwrite(uint16_t port, uint8_t val, void *priv)
         if (port >= 0xc98) {
             if (cpq_e15_bank == 2)
                 cpq_e15_lpt_update();
+            else if ((cpq_e15_bank == 3) && (port == 0xc9b))
+                cpq_e15_trigger_update();
             else
                 cpq_e15_uart_update(cpq_e15_bank);
         }
@@ -263,15 +303,16 @@ static void cpq_e15_boardinstall(void)
 {
     memset(cpq_e15_bank_regs, 0, sizeof(cpq_e15_bank_regs));
     cpq_e15_bank=cpq_e15_c7b=cpq_e15_dc7b=0;
+    cpq_e15_lpt_irq = cpq_e15_lpt_dma = 0xff;
+    cpq_e15_lpt_base = 0xffff;
     /* The power-on strap has not been read from a physical machine;
        preserve the KBC's normal IRQ12 route until firmware programs C6D. */
     cpq_e15_c6d = 3;
     io_sethandler(0xc6d, 1, cpq_e15_aux_read, NULL, NULL, cpq_e15_aux_write, NULL, NULL, NULL);
+    memset(cpq_e15_uart_enabled, 0xff, sizeof(cpq_e15_uart_enabled));
     if (cpq_e15_sio)
-        for (unsigned i = 0; i < 2; i++) {
-            cpq_e15_uart_enabled[i] = 0xff;
+        for (unsigned i = 0; i < 2; i++)
             cpq_e15_uart_update(i);
-        }
     cpq_e15_lpt_update();
     io_sethandler(0xc94, 8, cpq_e15_boardread, NULL, NULL, cpq_e15_boardwrite, NULL, NULL, NULL);
     io_sethandler(0xc7b, 1, cpq_e15_boardread, NULL, NULL, cpq_e15_boardwrite, NULL, NULL, NULL);

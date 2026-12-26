@@ -58,6 +58,8 @@ fdc37c6xx_uart_route(void *priv, unsigned port, uint16_t addr, uint8_t irq, int 
     serial_remove(dev->uart[port]);
     if (enable)
         serial_setup(dev->uart[port], addr, irq);
+    else
+        serial_irq(dev->uart[port], 0xff);
 }
 
 /* External board decoder routes the existing parallel controller. */
@@ -68,11 +70,20 @@ fdc37c6xx_lpt_route(void *priv, uint16_t addr, uint8_t irq, uint8_t dma, int ena
     if (!dev)
         return;
 
+    lpt_set_board_irq_level(dev->lpt, 0);
     lpt_port_remove(dev->lpt);
     lpt_port_irq(dev->lpt, enable ? irq : 0xff);
     lpt_port_dma(dev->lpt, enable ? dma : 0xff);
     if (enable)
         lpt_port_setup(dev->lpt, addr);
+}
+
+void
+fdc37c6xx_lpt_irq_level(void *priv, uint8_t level)
+{
+    fdc37c6xx_t *dev = priv;
+    if (dev)
+        lpt_set_board_irq_level(dev->lpt, level);
 }
 
 static void
