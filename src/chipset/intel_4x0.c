@@ -402,6 +402,57 @@ i430_dram_timing(const uint8_t *regs)
     cpu_set_dram_burst(rate[(regs[0x58] >> 5) & 0x03]);
 }
 
+/* ProSignia 300 processor board: fixed 16 MiB plus three matched
+ * SIMM pairs (4, 8, 16 or 32 MiB per module). E15's size helper reads
+ * the boundary of each pair and divides the difference by two.
+ * Prefer the largest supported pair first. The offered RAM range
+ * (16..128 MiB in 8-MiB steps) always has a valid population. */
+static void
+cpq_e15_simm_sizes(uint8_t sizes[4])
+{
+    unsigned remaining = (mem_size >= 16384) ? ((mem_size >> 10) - 16) : 0;
+    sizes[0] = 8;
+    for (unsigned bank = 1; bank < 4; bank++) {
+        unsigned size = 32;
+        while (size >= 4 && (size * 2 > remaining))
+            size >>= 1;
+        if (size < 4)
+            size = 0;
+        sizes[bank] = size;
+        remaining -= size * 2;
+    }
+}
+
+static void
+cpq_e15_write_drbs(uint8_t *regs, uint8_t reg_min, uint8_t reg_max, uint8_t unit)
+{
+    uint8_t sizes[4];
+    unsigned boundary = 0;
+    cpq_e15_simm_sizes(sizes);
+    for (unsigned row = 0; row <= (unsigned) (reg_max - reg_min); row++) {
+        boundary += sizes[row >> 1] / unit;
+        regs[reg_min + row] = boundary;
+    }
+    memset(&regs[reg_min + 8], 0, 4);
+}
+
+static uint8_t
+cpq_e15_simm_strap(unsigned bank)
+{
+    uint8_t sizes[4];
+    cpq_e15_simm_sizes(sizes);
+    /* E15 1000:4254: 0403, 080F, 1007 and 200B are 60 ns.
+       Empty rows have size zero in the firmware's size helper;
+       the empty socket's electrical pull-up value is not verified. */
+    switch (sizes[bank]) {
+        case 4:  return 0x33;
+        case 8:  return 0xff;
+        case 16: return 0x77;
+        case 32: return 0xbb;
+        default: return 0xff;
+    }
+}
+
 static void
 i4x0_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
 {
@@ -1786,10 +1837,6 @@ i4x0_read(int func, int addr, UNUSED(int len), void *priv)
             dev->type == INTEL_430NX && addr == 0x40) {
             if (dev->cpq_strap_cursor == 0)
                 ret = 0x4f;
-            /* Experimental 32 MiB layout: DRB 4,8,...32 MiB
-               (four pairs of 4 MiB SIMMs). E15's 1000:4254 table
-               decodes size 4, strap 3 as 60 ns. Model matched pairs;
-               keep unverified secondary board byte unchanged. */
             /* The original native SCU-generated P revision record
                contains FF at byte 5 (unknown revision). Test a read-only
                absent revision strap consistent with that record. */
@@ -1797,7 +1844,7 @@ i4x0_read(int func, int addr, UNUSED(int len), void *priv)
                 ret = 0xff;
             else if (dev->cpq_strap_cursor >= 2 &&
                      dev->cpq_strap_cursor <= 4)
-                ret = 0x33;
+                ret = cpq_e15_simm_strap(dev->cpq_strap_cursor - 1);
             if (dev->cpq_strap_cursor < 255)
                 dev->cpq_strap_cursor++;
         }
@@ -1980,6 +2027,10 @@ i4x0_init(const device_t *info)
             dev->drb_unit = 1;
             dev->drb_default = 0x02;
             dev->write_drbs = spd_write_drbs_with_ext;
+            if (machines[machine].init == machine_at_prosignia300_init) {
+                regs[0x52] = 0xaa; /* Documented 256 KiB L2. */
+                dev->write_drbs = cpq_e15_write_drbs;
+            }
             break;
         case INTEL_430FX:
             regs[0x02] = 0x2d;

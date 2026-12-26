@@ -16687,9 +16687,9 @@ const machine_t machines[] = {
         .bus_flags = MACHINE_PS2_PCI | MACHINE_BUS_EISA,
         .flags     = MACHINE_SCSI | MACHINE_VIDEO | MACHINE_NIC_PRI | MACHINE_APM | MACHINE_UART_DUAL,
         .ram       = {
-            .min  = 32768,
-            .max  = 32768,
-            .step = 2048
+            .min  = 16384,
+            .max  = 131072,
+            .step = 8192
         },
         .nvrmask                  = 127,
         .jumpered_ecp_dma         = MACHINE_DMA_DISABLED | MACHINE_DMA_1 | MACHINE_DMA_3,

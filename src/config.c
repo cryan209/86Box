@@ -948,6 +948,18 @@ load_machine(void)
     if (IS_ARCH(machine, MACHINE_PC98) && mem_size < machine_get_min_ram(machine))
         mem_size = machine_get_min_ram(machine);
 
+    /* The ProSignia board has 16 MiB fixed RAM and matched SIMM pairs.
+       Enforce the supported populations for hand-edited INI files too,
+       before the RAM allocator and presence straps see mem_size. */
+    if (machines[machine].init == machine_at_prosignia300_init) {
+        const int min_ram = machine_get_min_ram(machine);
+        const int step = machine_get_ram_granularity(machine);
+        if (mem_size < min_ram)
+            mem_size = min_ram;
+        else
+            mem_size = min_ram + ((mem_size - min_ram) / step) * step;
+    }
+
     mem_ecc      = machine_has_flags_64(machine, MACHINE_ECC) && ini_section_get_int(cat, "mem_ecc", 0);
     mem_ecc_rate = ini_section_get_int(cat, "mem_ecc_rate", 0);
 
