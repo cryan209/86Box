@@ -23,6 +23,7 @@
 #include <86box/rom.h>
 #include <86box/pci.h>
 #include <86box/pic.h>
+#include <86box/nmi.h>
 #include <86box/device.h>
 #include <86box/chipset.h>
 #include <86box/fdc_ext.h>
@@ -30,6 +31,8 @@
 #include <86box/hdc_ide.h>
 #include "cpu.h"
 #include <86box/timer.h>
+#include <86box/pit.h>
+#include <86box/pit_fast.h>
 #include <86box/fdd.h>
 #include <86box/fdc.h>
 #include <86box/keyboard.h>
@@ -319,6 +322,76 @@ static void cpq_e15_boardinstall(void)
     io_sethandler(0xdc7b, 1, cpq_e15_boardread, NULL, NULL, cpq_e15_boardwrite, NULL, NULL, NULL);
 }
 
+/* CPQFEATI.CMN exposes software, fail-safe and bus timeout NMI
+ * enables at 0461h. Use the standard EISA extended NMI status
+ * layout and secondary interval timer; there is no modeled bus
+ * arbitration interval that could raise the timeout status. */
+static uint8_t cpq_e15_nmi_status;
+
+static void
+cpq_e15_nmi_event(uint8_t status)
+{
+    cpq_e15_nmi_status |= status;
+    nmi = 1;
+    nmi_auto_clear = 1;
+}
+
+static uint8_t
+cpq_e15_nmi_read(uint16_t port, void *priv)
+{
+    (void) priv;
+    return port == 0x461 ? cpq_e15_nmi_status : 0xff;
+}
+
+static void
+cpq_e15_nmi_write(uint16_t port, uint8_t val, void *priv)
+{
+    (void) priv;
+    if (port == 0x462) {
+        if (cpq_e15_nmi_status & 2)
+            cpq_e15_nmi_event(0x20);
+        return;
+    }
+
+    const uint8_t old = cpq_e15_nmi_status;
+    cpq_e15_nmi_status = (old & 0xf0) | (val & 0x0f);
+    if (!(val & 2))
+        cpq_e15_nmi_status &= ~0x20;
+    if (!(val & 4))
+        cpq_e15_nmi_status &= ~0x80;
+    if (!(val & 8))
+        cpq_e15_nmi_status &= ~0x50;
+    if ((val & 1) && !(old & 1))
+        eisa_reset();
+}
+
+static void
+cpq_e15_fail_safe(int new_out, int old_out, void *priv)
+{
+    (void) priv;
+    if (new_out && !old_out && (cpq_e15_nmi_status & 4))
+        cpq_e15_nmi_event(0x80);
+}
+
+static void
+cpq_e15_nmi_install(void)
+{
+    cpq_e15_nmi_status = 0;
+    io_sethandler(0x461, 2, cpq_e15_nmi_read, NULL, NULL,
+                  cpq_e15_nmi_write, NULL, NULL, NULL);
+
+    if (pit_devs[0].set_out_func == pit_fast_intf.set_out_func) {
+        pit_devs[1] = pit_fast_intf;
+        pit_devs[1].data = device_add(&i8254_sec_fast_device);
+    } else {
+        pit_devs[1] = pit_classic_intf;
+        pit_devs[1].data = device_add(&i8254_sec_device);
+    }
+    pit_devs[1].set_gate(pit_devs[1].data, 0, 1);
+    pit_devs[1].set_clock_div(pit_devs[1].data, 0, 4);
+    pit_devs[1].set_out_func(pit_devs[1].data, 0, cpq_e15_fail_safe);
+}
+
 /* E15 ASR board timer experiment. Firmware F000:2754 programs
  * binary counter 0, LSB/MSB, mode 4 (38h), loads EFFFh, waits, then
  * latches count with D2h and reads the two bytes. Its accepted decrement
@@ -494,6 +567,7 @@ machine_at_prosignia300_init(const machine_t *model)
     device_add(&cpq_e15_nvram_device);
     cpq_e15_boardinstall();
     cpq_e15_management_init();
+    cpq_e15_nmi_install();
     cpq_asr_install();
 
     if (gfxcard[0] == VID_INTERNAL)
