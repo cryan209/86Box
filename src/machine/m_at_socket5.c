@@ -395,14 +395,20 @@ cpq_e15_nmi_install(void)
 /* E15 ASR timer: original F000:2754 tests mode 4 / binary
  * count and D2 readback. F000:2807 issues EA status then D2 count.
  * The E000:D754 recovery path writes CDC=08, CDB=08 and CD8=01,00
- * and waits for hardware reset. Only that observed reset gate is
- * modeled; the other CDC bits and NMI/health logging need evidence.
- * The timer uses the observed PIT / 65536 clock, not a POST constant. */
-#define CPQ_ASR_TICK_US (65536.0 * 1000000.0 / 1193182.0)
+ * and waits for hardware reset. F000:2807 reads CDC bit 0 before
+ * deciding whether the previous reset was an ASR timeout, and
+ * F000:D207 writes the CDC value back. Compaq's recovery manual
+ * describes watchdog expiration resetting the system by default.
+ * NT SSD 2.10A SYSMGMT writes CDC=04 for FeatureASR=0E11h (NMI
+ * crash-dump selection), while the BIOS writes 08 to force reset.
+ * The driver's live timing factor is 50625 ticks per 30 minutes:
+ * 28.125 Hz, consistent with a 1.8432 MHz / 65536 divider. */
+#define CPQ_ASR_TICK_US (1000000.0 / 28.125)
 static uint16_t cpq_asr_reload, cpq_asr_latch, cpq_asr_write_latch;
 static uint8_t cpq_asr_access, cpq_asr_write_hi, cpq_asr_read_hi, cpq_asr_latched;
 static uint8_t cpq_asr_mode, cpq_asr_bcd, cpq_asr_status, cpq_asr_status_latched;
 static uint8_t cpq_asr_running, cpq_asr_loaded, cpq_asr_cdc;
+static uint8_t cpq_asr_reset_cause, cpq_asr_reset_pending, cpq_asr_cold_reset, cpq_asr_nmi_cause;
 static uint64_t cpq_asr_start;
 static pc_timer_t cpq_asr_timer;
 
@@ -423,10 +429,19 @@ static void cpq_asr_expire(void *priv)
 {
     (void)priv;
     cpq_asr_running = 0;
-    if (cpq_asr_cdc & 8) {
-        cpq_asr_cdc &= ~8;
-        pc_reset_hard();
+    if ((cpq_asr_cdc & 4) && !(cpq_asr_cdc & 8)) {
+        /* Selected crash-dump NMI, not normal ASR recovery. */
+        cpq_asr_nmi_cause = 8;
+        nmi = 1;
+        nmi_auto_clear = 1;
+        return;
     }
+    /* Default ASR operation is a board reset. Carry the cause over
+     * the emulator's hard reset, but let the actual ROM acknowledge
+     * it and update its own health records. */
+    cpq_asr_reset_pending = 1;
+    cpq_asr_cdc = 0;
+    pc_reset_hard();
 }
 
 static void cpq_asr_count_latch(void)
@@ -442,7 +457,7 @@ static uint8_t cpq_asr_read(uint16_t port, void *priv)
 {
     (void)priv;
     if (port == 0xcdc)
-        return cpq_asr_cdc;
+        return cpq_asr_cdc | cpq_asr_reset_cause | cpq_asr_nmi_cause;
     if (port != 0xcd8)
         return 0xff;
     if (cpq_asr_status_latched) {
@@ -463,7 +478,14 @@ static void cpq_asr_write(uint16_t port, uint8_t val, void *priv)
 {
     (void)priv;
     if (port == 0xcdc) {
-        cpq_asr_cdc = val & 8;
+        /* Status writeback of 0Ch acknowledges the NMI cause and
+         * leaves the requested NMI mode selected. Explicit 08h with
+         * bit 2 clear selects the ROM's reset path. */
+        cpq_asr_cdc = (val & 4) ? 4 : (val & 8);
+        if (val & 1)
+            cpq_asr_reset_cause = 0;
+        if (val & 8)
+            cpq_asr_nmi_cause = 0;
         return;
     }
     if (port == 0xcdb) {
@@ -515,15 +537,34 @@ static void cpq_asr_write(uint16_t port, uint8_t val, void *priv)
     }
 }
 
+/* E15 reads F0 bit7 as the reset/initialization history latch. The
+ * ASR path tests it before logging a timeout. Preserve the legacy
+ * warm state for other starts while qualifying this board's ASR reset. */
+static uint8_t cpq_asr_f0_read(uint16_t port, void *priv)
+{
+    (void)port; (void)priv;
+    return cpq_asr_cold_reset ? 0x7f : 0xff;
+}
+
+static void cpq_asr_f0_write(uint16_t port, uint8_t val, void *priv)
+{
+    (void)port; (void)priv; (void)val;
+    cpq_asr_cold_reset = 0;
+}
+
 static void cpq_asr_install(void)
 {
     cpq_asr_reload = cpq_asr_latch = cpq_asr_write_latch = 0;
     cpq_asr_access = cpq_asr_write_hi = cpq_asr_read_hi = cpq_asr_latched = cpq_asr_running = 0;
     cpq_asr_mode = cpq_asr_bcd = cpq_asr_status = cpq_asr_status_latched = cpq_asr_loaded = cpq_asr_cdc = 0;
+    cpq_asr_nmi_cause = 0;
+    cpq_asr_reset_cause = cpq_asr_cold_reset = cpq_asr_reset_pending;
+    cpq_asr_reset_pending = 0;
     timer_add(&cpq_asr_timer, cpq_asr_expire, NULL, 0);
     io_sethandler(0xcd8, 1, cpq_asr_read, NULL, NULL, cpq_asr_write, NULL, NULL, NULL);
     io_sethandler(0xcdb, 1, NULL, NULL, NULL, cpq_asr_write, NULL, NULL, NULL);
     io_sethandler(0xcdc, 1, cpq_asr_read, NULL, NULL, cpq_asr_write, NULL, NULL, NULL);
+    io_sethandler(0xf0, 1, cpq_asr_f0_read, NULL, NULL, cpq_asr_f0_write, NULL, NULL, NULL);
 }
 
 /* E15 board's paged configuration RAM. Original firmware helpers at
