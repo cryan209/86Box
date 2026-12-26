@@ -392,35 +392,63 @@ cpq_e15_nmi_install(void)
     pit_devs[1].set_out_func(pit_devs[1].data, 0, cpq_e15_fail_safe);
 }
 
-/* E15 ASR board timer experiment. Firmware F000:2754 programs
- * binary counter 0, LSB/MSB, mode 4 (38h), loads EFFFh, waits, then
- * latches count with D2h and reads the two bytes. Its accepted decrement
- * is 2 through 7. Use a continuously falling 18.2065Hz counter (PIT
- * clock divided by 65536), not a fixed POST result. Gate/output/reset
- * routing and other channels remain unmodeled. */
-static uint16_t cpq_asr_reload, cpq_asr_latch;
+/* E15 ASR timer: original F000:2754 tests mode 4 / binary
+ * count and D2 readback. F000:2807 issues EA status then D2 count.
+ * The E000:D754 recovery path writes CDC=08, CDB=08 and CD8=01,00
+ * and waits for hardware reset. Only that observed reset gate is
+ * modeled; the other CDC bits and NMI/health logging need evidence.
+ * The timer uses the observed PIT / 65536 clock, not a POST constant. */
+#define CPQ_ASR_TICK_US (65536.0 * 1000000.0 / 1193182.0)
+static uint16_t cpq_asr_reload, cpq_asr_latch, cpq_asr_write_latch;
 static uint8_t cpq_asr_access, cpq_asr_write_hi, cpq_asr_read_hi, cpq_asr_latched;
-static uint8_t cpq_asr_running;
+static uint8_t cpq_asr_mode, cpq_asr_bcd, cpq_asr_status, cpq_asr_status_latched;
+static uint8_t cpq_asr_running, cpq_asr_loaded, cpq_asr_cdc;
 static uint64_t cpq_asr_start;
+static pc_timer_t cpq_asr_timer;
 
 static uint16_t cpq_asr_count(void)
 {
     if (!cpq_asr_running)
-        return cpq_asr_reload;
+        return cpq_asr_loaded ? 0 : cpq_asr_reload;
     const double cycles_per_us = (double)TIMER_USEC / 4294967296.0;
     if (cycles_per_us <= 0 || tsc < cpq_asr_start)
         return cpq_asr_reload;
     const uint64_t elapsed = (uint64_t)((double)(tsc - cpq_asr_start) /
-                                      cycles_per_us * (1193182.0 / 65536.0) / 1000000.0);
+                                      cycles_per_us / CPQ_ASR_TICK_US);
     const uint32_t reload = cpq_asr_reload ? cpq_asr_reload : 65536;
     return elapsed >= reload ? 0 : (uint16_t)(reload - elapsed);
+}
+
+static void cpq_asr_expire(void *priv)
+{
+    (void)priv;
+    cpq_asr_running = 0;
+    if (cpq_asr_cdc & 8) {
+        cpq_asr_cdc &= ~8;
+        pc_reset_hard();
+    }
+}
+
+static void cpq_asr_count_latch(void)
+{
+    if (!cpq_asr_latched) {
+        cpq_asr_latch = cpq_asr_count();
+        cpq_asr_latched = 1;
+        cpq_asr_read_hi = 0;
+    }
 }
 
 static uint8_t cpq_asr_read(uint16_t port, void *priv)
 {
     (void)priv;
+    if (port == 0xcdc)
+        return cpq_asr_cdc;
     if (port != 0xcd8)
         return 0xff;
+    if (cpq_asr_status_latched) {
+        cpq_asr_status_latched = 0;
+        return cpq_asr_status;
+    }
     uint16_t value = cpq_asr_latched ? cpq_asr_latch : cpq_asr_count();
     uint8_t high = cpq_asr_access == 2 || (cpq_asr_access == 3 && cpq_asr_read_hi);
     uint8_t ret = high ? value >> 8 : value & 255;
@@ -434,47 +462,68 @@ static uint8_t cpq_asr_read(uint16_t port, void *priv)
 static void cpq_asr_write(uint16_t port, uint8_t val, void *priv)
 {
     (void)priv;
+    if (port == 0xcdc) {
+        cpq_asr_cdc = val & 8;
+        return;
+    }
     if (port == 0xcdb) {
-        /* Counter 0 read-back count latch (D2h), or direct latch command. */
         if ((val & 0xc0) == 0xc0) {
-            if ((val & 0x22) == 0x02) {
-                cpq_asr_latch = cpq_asr_count();
-                cpq_asr_latched = 1;
-                cpq_asr_read_hi = 0;
+            if (val & 2) {
+                if (!(val & 0x20))
+                    cpq_asr_count_latch();
+                if (!(val & 0x10) && !cpq_asr_status_latched) {
+                    /* Mode 4 OUT is high except for its terminal strobe. */
+                    cpq_asr_status = 0x80 | (!cpq_asr_loaded ? 0x40 : 0) |
+                                     (cpq_asr_access << 4) | (cpq_asr_mode << 1) |
+                                     cpq_asr_bcd;
+                    cpq_asr_status_latched = 1;
+                }
             }
         } else if (!(val & 0xc0)) {
             if (!(val & 0x30)) {
-                cpq_asr_latch = cpq_asr_count();
-                cpq_asr_latched = 1;
-                cpq_asr_read_hi = 0;
+                cpq_asr_count_latch();
             } else {
                 cpq_asr_access = (val >> 4) & 3;
+                cpq_asr_mode = (val >> 1) & 7;
+                cpq_asr_bcd = val & 1;
                 cpq_asr_write_hi = cpq_asr_read_hi = cpq_asr_latched = 0;
-                cpq_asr_running = 0;
+                cpq_asr_status_latched = cpq_asr_running = cpq_asr_loaded = 0;
+                timer_stop(&cpq_asr_timer);
             }
         }
-    } else if (port == 0xcd8) {
+    } else if (port == 0xcd8 && cpq_asr_access) {
         if (cpq_asr_access == 3 && !cpq_asr_write_hi) {
-            cpq_asr_reload = val;
+            cpq_asr_write_latch = val;
             cpq_asr_write_hi = 1;
             return;
         }
-        if (cpq_asr_access == 2 || cpq_asr_access == 3)
-            cpq_asr_reload = (cpq_asr_reload & 0xff) | ((uint16_t)val << 8);
+        if (cpq_asr_access == 3)
+            cpq_asr_reload = cpq_asr_write_latch | ((uint16_t)val << 8);
+        else if (cpq_asr_access == 2)
+            cpq_asr_reload = (uint16_t)val << 8;
         else
             cpq_asr_reload = val;
-        cpq_asr_start = tsc;
-        cpq_asr_running = 1;
         cpq_asr_write_hi = 0;
+        timer_stop(&cpq_asr_timer);
+        /* Only the binary mode-4 path is established by the E15 ROM.
+         * The firmware's 19h command stops the timer after POST. */
+        if (cpq_asr_mode == 4 && !cpq_asr_bcd) {
+            cpq_asr_start = tsc;
+            cpq_asr_running = cpq_asr_loaded = 1;
+            timer_on_auto(&cpq_asr_timer, (cpq_asr_reload ? cpq_asr_reload : 65536) * CPQ_ASR_TICK_US);
+        }
     }
 }
 
 static void cpq_asr_install(void)
 {
-    cpq_asr_reload = cpq_asr_latch = 0;
+    cpq_asr_reload = cpq_asr_latch = cpq_asr_write_latch = 0;
     cpq_asr_access = cpq_asr_write_hi = cpq_asr_read_hi = cpq_asr_latched = cpq_asr_running = 0;
+    cpq_asr_mode = cpq_asr_bcd = cpq_asr_status = cpq_asr_status_latched = cpq_asr_loaded = cpq_asr_cdc = 0;
+    timer_add(&cpq_asr_timer, cpq_asr_expire, NULL, 0);
     io_sethandler(0xcd8, 1, cpq_asr_read, NULL, NULL, cpq_asr_write, NULL, NULL, NULL);
     io_sethandler(0xcdb, 1, NULL, NULL, NULL, cpq_asr_write, NULL, NULL, NULL);
+    io_sethandler(0xcdc, 1, cpq_asr_read, NULL, NULL, cpq_asr_write, NULL, NULL, NULL);
 }
 
 /* E15 board's paged configuration RAM. Original firmware helpers at
