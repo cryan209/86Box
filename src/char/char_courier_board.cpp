@@ -106,6 +106,7 @@ public:
         std::string                 dialed;
         std::deque<int16_t>         heard; /* from the other end */
         std::vector<int16_t>        said;  /* to the outside */
+        bool                        peer_down = false; /* outside carrier was up and is now gone */
         bool                        connected = false; /* to the outside */
         uint64_t                    rang      = 0;     /* when bell last was on */
         std::string                 caller;            /* the number, if known; "P" if withheld */
@@ -186,7 +187,7 @@ public:
     }
 
     /* A millisecond of one line. Returns whether its bell is ringing. */
-    bool step(Line &line, bool off_hook, const int16_t *from, int16_t *to, const std::atomic<bool> &quit)
+    bool step(Line &line, bool off_hook, const int16_t *from, int16_t *to, const std::atomic<bool> &quit, bool *peer_down = nullptr)
     {
         std::unique_lock<std::mutex> lock(mutex);
 
@@ -250,6 +251,8 @@ public:
                 }
                 break;
             case Line::OUTSIDE:
+                if (peer_down)
+                    *peer_down = line.peer_down;
                 for (int i = 0; i < BLOCK; i++)
                     line.said.push_back(scale(from[i], LOSS * TO_G711));
                 while ((line.heard.size() < BLOCK) && !quit)
@@ -392,6 +395,7 @@ public:
         if (wanted && !line.connected) {
             const std::string number = line.dialed;
             line.connected = true;
+            line.peer_down = line.online = false;
             lock.unlock();
             softmodem_call(line.outside, number.c_str(), number == line.internet, port_speed);
             softmodem_hold(line.outside, line.direct);
@@ -415,6 +419,11 @@ public:
         for (int16_t &sample : samples)
             softmodem_sample(line.outside, sample, &sample);
         lock.lock();
+        if (!line.direct) {
+            const bool online = softmodem_online(line.outside);
+            line.peer_down = !online && (line.online || line.peer_down);
+            line.online    = online;
+        }
         line.heard.insert(line.heard.end(), samples.begin(), samples.end());
         changed.notify_all();
     }
@@ -1130,6 +1139,7 @@ struct courier_board_t {
     int                  typed   = 0;       /* since the computer did */
     int                  pluses  = 0;
     int                  pause   = 0;       /* before up goes to the modem */
+    bool                 dropped = false;
     bool                 carrier = true;    /* as it last was */
     bool                 spoke   = false;   /* when it came, or since: that can take a while */
     bool                 no_rts  = false;   /* when the modem was stopped */
@@ -1340,8 +1350,9 @@ struct courier_board_t {
         courier_line_read(modem, said, BLOCK);
         const size_t samples = courier_speaker_read(modem, sound, BLOCK);
         const size_t bytes   = courier_read(modem, data, sizeof(data));
+        bool peer_down = false;
         if (line)
-            ringing = exchange().step(*line, courier_off_hook(modem), said, heard, quit);
+            ringing = exchange().step(*line, courier_off_hook(modem), said, heard, quit, &peer_down);
         save(false);
         save_rom(false);
         if (line && line->direct) {
@@ -1353,7 +1364,16 @@ struct courier_board_t {
         }
 
         std::lock_guard<std::mutex> lock(mutex);
-        const unsigned now = courier_status(modem) | (ringing ? 0x40 : 0);
+        unsigned now = courier_status(modem) | (ringing ? 0x40 : 0);
+        /* Once the DTE has hung up and the local peer has disconnected,
+           report carrier loss without waiting for the DSP silence timer.
+           Keep it low until the firmware catches up, even if DTR rises. */
+        if (!(now & COURIER_DCD))
+            dropped = false;
+        else if (peer_down && !(signals & COURIER_DTR) && (status & COURIER_DCD))
+            dropped = true;
+        if (dropped)
+            now &= ~COURIER_DCD;
         if (now != status)
             put(1, uint8_t(status = now));
         if (courier_lamps(modem) != lamps)

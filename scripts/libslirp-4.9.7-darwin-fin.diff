@@ -1,0 +1,45 @@
+--- a/src/socket.h
++++ b/src/socket.h
+@@ -74,6 +74,9 @@
+
+     uint8_t so_type; /* Protocol of the socket. May be 0 if loading old
+                       * states. */
++#ifdef __APPLE__
++    bool host_fin_seen;
++#endif
+     int32_t so_state; /* internal state flags SS_*, below */
+
+     struct tcpcb *so_tcpcb; /* pointer to TCP protocol control block */
+--- a/src/socket.c
++++ b/src/socket.c
+@@ -191,6 +191,19 @@
+     buf_len = sopreprbuf(so, iov, &n);
+     assert(buf_len != 0);
+
++#ifdef __APPLE__
++    /* A slow guest may still be reading when the host peer's FIN_WAIT_2
++     * expires. Darwin then reports ECONNRESET after the queued bytes.
++     * CLOSE_WAIT proves that the receive stream already ended in a FIN. */
++    if (!so->host_fin_seen) {
++        struct tcp_connection_info info;
++        socklen_t len = sizeof(info);
++
++        if (getsockopt(so->s, IPPROTO_TCP, TCP_CONNECTION_INFO, &info, &len) == 0 &&
++            info.tcpi_state == TCPS_CLOSE_WAIT)
++            so->host_fin_seen = true;
++    }
++#endif
+     nn = recv(so->s, iov[0].iov_base, iov[0].iov_len, 0);
+     if (nn <= 0) {
+         if (nn < 0 && (errno == EINTR || errno == EAGAIN))
+@@ -217,6 +230,10 @@
+
+             DEBUG_MISC(" --- soread() disconnected, nn = %d, errno = %d-%s", nn,
+                        errno, g_strerror(errno));
++#ifdef __APPLE__
++            if (so->host_fin_seen && (err == ECONNRESET || err == ENOTCONN))
++                err = 0;
++#endif
+             sofcantrcvmore(so);
+
+             if (err == ECONNABORTED || err == ECONNRESET || err == ECONNREFUSED ||
