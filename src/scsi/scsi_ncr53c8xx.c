@@ -1867,12 +1867,22 @@ ncr53c8xx_reg_readb(ncr53c8xx_t *dev, uint32_t offset)
                 tmp |= NCR_ISTAT_CON;
             ncr53c8xx_log("NCR 810: Read ISTAT %02X\n", tmp);
             return tmp;
+        case 0x15: /* Reserved on the 53C810, as are 0x16 and 0x17. */
+            /* Compaq INSPECT 10.17 reads ISTAT as a dword on the ProSignia and
+               polls until these three bytes read as ones. */
+            if (dev->cpq_cable_strap)
+                return 0xff;
+            break;
         case 0x16: /* MBOX0 */
+            if (dev->cpq_cable_strap)
+                return 0xff;
             if (dev->wide)
                 return 0x00;
             ncr53c8xx_log("NCR 810: Read MBOX0 %02X\n", dev->mbox0);
             return dev->mbox0;
         case 0x17: /* MBOX1 */
+            if (dev->cpq_cable_strap)
+                return 0xff;
             if (dev->wide)
                 return 0x00;
             ncr53c8xx_log("NCR 810: Read MBOX1 %02X\n", dev->mbox1);
