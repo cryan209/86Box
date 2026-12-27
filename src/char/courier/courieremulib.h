@@ -31,7 +31,10 @@ typedef struct courier_modem courier_t;
 
 #define COURIER_ROM_SIZE      0x80000u
 #define COURIER_DSP_ROM_SIZE  0x4000u
+#define COURIER_V92_ROM_SIZE     0x100000u /* the whole flash */
+#define COURIER_V92_DSP_ROM_SIZE 0x2000u
 #define COURIER_SETTINGS_SIZE 512u
+#define COURIER_V92_SETTINGS_SIZE 0x4000u /* a part of that flash */
 
 /* The four-bit board strap. The firmware calls 7 and 11 external too, but
  * USRobotics' updates are only for 2, 9, 12 and 13. */
@@ -52,10 +55,11 @@ typedef struct courier_modem courier_t;
 #define COURIER_LAMP_SYN 0x20
 #define COURIER_LAMP_ARQ 0x40
 
-/* `rom` is the whole 512 KiB flash; `settings` the 512-byte EEPROM, or NULL
- * for a new modem's. `dsp_rom` is the 16 KiB ROM inside the signal processor,
+/* `rom` is the whole flash and `settings` the settings EEPROM, or NULL for a new
+ * modem's. In a V.92 modem they are a part of the flash; there, NULL keeps the
+ * ones in `rom` if it has any. `dsp_rom` is the ROM inside the signal processor,
  * low byte first; without it, NULL, the modem answers commands but cannot use
- * the line. All are copied. NULL if the ROM is not a Courier's,
+ * the line, and a V.92 modem does not start, so it is refused. All are copied. NULL if the ROM is not a Courier's,
  * or the other is not one of these, as when its bytes are the wrong way round. */
 courier_t *courier_new(const uint8_t *rom, size_t rom_size,
                        const uint8_t *dsp_rom, size_t dsp_rom_size,
@@ -65,6 +69,8 @@ courier_t *courier_new(const uint8_t *rom, size_t rom_size,
 /* A faster 80186. Its codec is a TLC320AC03, which is run as the 20 MHz model's
  * AC01: V.90 connects some 4000 to 6000 bit/s lower than on that model. */
 #define COURIER_MODEL_25MHZ 1
+/* The 3453 boards, with V.92. */
+#define COURIER_MODEL_V92   2
 int        courier_rom_model(const uint8_t *rom, size_t rom_size);
 /* The countries that its firmware can be set for, by the number COUNTRY has in
  * the settings: 0, US/Canada, and up. -1 from the first that there is not. The
@@ -120,16 +126,20 @@ void   courier_set_ring(courier_t *modem, int ringing);
 
 unsigned courier_lamps(const courier_t *modem);
 
-/* The settings EEPROM as it is now; the host decides when to save it. */
+/* The settings as they are now, of the size below; the host decides when to save
+ * them. */
 const uint8_t *courier_settings(const courier_t *modem);
+
+size_t courier_settings_size(int model);
 
 /* The flash as it is now, of the size given to courier_new(). The modem rewrites
  * it when it is sent new firmware. `changes`, if not NULL, gets a number that
- * goes up when it does. Save it only when that has been still for a few seconds:
- * until then the firmware is not all there. */
+ * goes up when it does, but not for the settings. Save it only when that has
+ * been still for a few seconds: until then the firmware is not all there. */
 const uint8_t *courier_rom(const courier_t *modem, uint64_t *changes);
 
-/* Reading and changing a settings image without running the modem. `name` is an
+/* Reading and changing a settings image without running the modem. `size` says
+ * which model it is for, and nothing is done if it is of none. `name` is an
  * AT command that AT&W saves: B F L M X &A &B &G &H &I &K &L &M &N &P &R &S &T
  * &U &Y (&T is 4 or 5), an S register as S0, or P for pulse dialling, 0 or 1.
  * They return -1 for a name that is not stored or a value that does not fit.
@@ -139,23 +149,23 @@ const uint8_t *courier_rom(const courier_t *modem, uint64_t *changes);
  *   COUNTRY, likewise, is a number of courier_rom_country(). Nothing here checks
  * that the firmware has it, and one without it does not obey commands. */
 #define COURIER_FEATURE_FAX   0x02
-#define COURIER_FEATURE_TERBO 0x04 /* V.32terbo */
+#define COURIER_FEATURE_TERBO 0x04 /* V.32terbo; the V.92 model has it without this too */
 #define COURIER_FEATURE_V90   0x10 /* and x2; 7.4.16, 7.6.7 and 4.03 have both without it */
-void courier_settings_factory(uint8_t *settings);
-int  courier_settings_valid(const uint8_t *settings);
-int  courier_settings_get(const uint8_t *settings, const char *name);
-int  courier_settings_set(uint8_t *settings, const char *name, int value);
+void courier_settings_factory(uint8_t *settings, size_t size);
+int  courier_settings_valid(const uint8_t *settings, size_t size);
+int  courier_settings_get(const uint8_t *settings, size_t size, const char *name);
+int  courier_settings_set(uint8_t *settings, size_t size, const char *name, int value);
 /* COUNTRY, with the times for dialling that this firmware has for it, S6, S7, S8
  * and S11, and the level, S39: with those of US/Canada it does not find the dial
  * tone as Germany, or sends too loud.
  * AT&F1 loads what else is different. -1 if it does not have that country. */
-int  courier_settings_set_country(uint8_t *settings, const uint8_t *rom, size_t rom_size, int country);
+int  courier_settings_set_country(uint8_t *settings, size_t size, const uint8_t *rom, size_t rom_size, int country);
 /* The stored telephone numbers, AT&Z0 to AT&Z5: digits and * # , ; ! @ - ( ) /
  * P R T W. Setting fails, with -1, on anything else or if it is too long. */
 #define COURIER_PHONES       6
 #define COURIER_PHONE_LENGTH 36
-void courier_settings_get_phone(const uint8_t *settings, int slot, char number[COURIER_PHONE_LENGTH + 1]);
-int  courier_settings_set_phone(uint8_t *settings, int slot, const char *number);
+void courier_settings_get_phone(const uint8_t *settings, size_t size, int slot, char number[COURIER_PHONE_LENGTH + 1]);
+int  courier_settings_set_phone(uint8_t *settings, size_t size, int slot, const char *number);
 
 /* For tests and debugging. */
 typedef struct {

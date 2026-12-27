@@ -360,7 +360,7 @@ public:
 
     /* A millisecond of a line whose modem is stopped: takes what fits of up, and
        adds up to len bytes to down. False once the modem has to go on. */
-    bool pass(Line &line, std::deque<uint8_t> &up, std::vector<uint8_t> &down, size_t len)
+    bool pass(Line &line, std::deque<uint8_t> &up, std::vector<uint8_t> &down, size_t len, size_t held_back)
     {
         std::lock_guard<std::mutex> lock(mutex);
         const bool                  local = line.state == Line::TALKING;
@@ -370,7 +370,7 @@ public:
             return false;
         }
         std::deque<uint8_t> &to = local ? line.peer->to_modem : line.to_outside;
-        while (!up.empty() && (to.size() < QUEUE)) {
+        while ((up.size() > held_back) && (to.size() < QUEUE)) {
             to.push_back(up.front());
             up.pop_front();
         }
@@ -379,11 +379,11 @@ public:
     }
 
     /* What had come without the modems before they went on. */
-    void rest(Line &line, std::vector<uint8_t> &down)
+    void rest(Line &line, std::vector<uint8_t> &down, size_t limit)
     {
         std::lock_guard<std::mutex> lock(mutex);
         if (line.refused)
-            take_direct(line, down, line.to_modem.size());
+            take_direct(line, down, limit);
     }
 
     /* Takes a call outside further, on the machine's thread. Samples go in and
@@ -1149,13 +1149,19 @@ struct courier_board_t {
     bool                 wake    = false;
     int                  idle    = -AWAKE;
 
-    void put(uint8_t tag, uint8_t val)
+    /* Only this worker adds records. The reader can only increase the space
+       available during a step. Reserve a status and a lamp record first. */
+    size_t data_room = 0;
+
+    bool put(uint8_t tag, uint8_t val)
     {
         if (out.size() < FULL) {
             out.push_back(tag);
             out.push_back(val);
             waiting += (tag == 0);
+            return true;
         }
+        return false;
     }
 
     void set_signals()
@@ -1166,7 +1172,11 @@ struct courier_board_t {
     void take(uint8_t tag, uint8_t val)
     {
         if (tag == 0) {
-            pluses = ((val == '+') && (pluses || (typed >= GUARD))) ? pluses + 1 : 0;
+            if ((data_way == DIRECT) && (val == '+') && (up.size() < FULL) &&
+                (pluses < 3) && (pluses || (typed >= GUARD)))
+                pluses++;
+            else
+                pluses = 0;
             typed  = 0;
             if ((data_way == MODEM) && up.empty())
                 courier_write(modem, &val, 1);
@@ -1243,7 +1253,11 @@ struct courier_board_t {
     /* The modem is stopped, and data goes past it. */
     void pass_data()
     {
+        /* Keep a possible escape out of the peer's data until the post-guard
+           expires. Short runs and interrupted sequences are ordinary data. */
         const bool escape = (pluses == 3) && (typed >= GUARD);
+        if (!escape && (typed >= GUARD))
+            pluses = 0;
 
         /* A modem that takes no notice of RTS was connected without it. */
         credit = std::min(credit + speed / 10000.0, 64.0);
@@ -1251,22 +1265,22 @@ struct courier_board_t {
             credit = 0;
         if (wake || escape)
             exchange().refuse(*line);
-        const bool on = exchange().pass(*line, up, down, size_t(credit));
+        const bool on = exchange().pass(*line, up, down, std::min(data_room, size_t(credit)), pluses);
         if (!on) {
             data_way = MODEM;
-            exchange().rest(*line, down);
-            if (escape) {
-                /* The other end has had these, and has them again. */
-                up.insert(up.end(), 3, '+');
+            exchange().rest(*line, down, data_room);
+            /* The candidate is still at the tail of up. Give the resumed
+               firmware its guard time and let it process those bytes once. */
+            if (escape)
                 pause = GUARD + 200;
-            }
+            pluses = 0;
         }
         credit -= std::min(credit, double(down.size()));
 
         std::lock_guard<std::mutex> lock(mutex);
-        const unsigned now = courier_status(modem) & ~(up.empty() ? 0u : unsigned(COURIER_CTS));
-        if (now != status)
-            put(1, uint8_t(status = now));
+        const unsigned now = courier_status(modem) & ~((up.size() == size_t(pluses)) ? 0u : unsigned(COURIER_CTS));
+        if ((now != status) && put(1, uint8_t(now)))
+            status = now;
         for (const uint8_t val : down)
             put(0, val);
         down.clear();
@@ -1327,7 +1341,8 @@ struct courier_board_t {
         uint8_t data[256];
 
         wake = false;
-        typed++;
+        if (typed < GUARD)
+            typed++;
         for (size_t i = 0; i + 1 < records.size(); i += 2)
             take(records[i], records[i + 1]);
         if (data_way == DIRECT) {
@@ -1350,7 +1365,7 @@ struct courier_board_t {
         }
         courier_line_read(modem, said, BLOCK);
         const size_t samples = courier_speaker_read(modem, sound, BLOCK);
-        const size_t bytes   = courier_read(modem, data, sizeof(data));
+        const size_t bytes   = courier_read(modem, data, std::min(data_room, sizeof(data)));
         bool peer_down = false;
         if (line)
             ringing = exchange().step(*line, courier_off_hook(modem), said, heard, quit, &peer_down);
@@ -1361,17 +1376,18 @@ struct courier_board_t {
             if (bytes || std::any_of(sound, sound + samples, [](int16_t s) { return s != 0; }))
                 idle = std::min(idle, 0);
             if (data_way == MODEM)
-                exchange().rest(*line, down);
+                exchange().rest(*line, down, data_room - bytes);
         }
 
         std::lock_guard<std::mutex> lock(mutex);
         unsigned now = courier_status(modem) | (ringing ? 0x40 : 0);
         if (!carrier_detect.report(now & COURIER_DCD, courier_off_hook(modem), signals & COURIER_DTR, peer_down))
             now &= ~COURIER_DCD;
-        if (now != status)
-            put(1, uint8_t(status = now));
-        if (courier_lamps(modem) != lamps)
-            put(9, uint8_t(lamps = courier_lamps(modem)));
+        if ((now != status) && put(1, uint8_t(now)))
+            status = now;
+        const unsigned lit = courier_lamps(modem);
+        if ((lit != lamps) && put(9, uint8_t(lit)))
+            lamps = lit;
         for (size_t i = 0; i < bytes; i++)
             put(0, data[i]);
         for (const uint8_t val : down)
@@ -1411,10 +1427,13 @@ struct courier_board_t {
                     break;
                 /* When the machine is paused or slow the modem has the far end wait,
                    as it does for a computer that is busy. */
-                if (behind != (live && ((waiting + unread) > (behind ? LITTLE : MUCH)))) {
+                const bool slow = live && ((waiting + unread) > (behind ? LITTLE : MUCH));
+                if (behind != (slow || (out.size() > (behind ? FULL / 2 : FULL * 3 / 4)))) {
                     behind = !behind;
                     set_signals();
                 }
+                const size_t room = (FULL - out.size()) / 2;
+                data_room = room > 2 ? room - 2 : 0;
                 records.clear();
                 records.swap(in);
             }
@@ -1490,28 +1509,54 @@ outside_inputs(void *priv, uint16_t inputs)
 
 } // namespace
 
-courier_board_t *
-courier_board_open(const char *firmware, const char *nvr_name, int internal, unsigned switches, const courier_line_t *line)
+/* The firmware as the modem that keeps its settings in nvr_name has it. */
+static std::vector<uint8_t>
+load_firmware(const char *firmware, const char *nvr_name)
 {
-    auto       rom      = load(rom_fopen(firmware, const_cast<char *>("rb")), COURIER_ROM_SIZE);
-    const auto dsp      = load(rom_fopen(COURIER_ROM_DSP, const_cast<char *>("rb")), COURIER_DSP_ROM_SIZE);
-    auto       settings = load(nvr_fopen(const_cast<char *>(nvr_name), const_cast<char *>("rb")), COURIER_SETTINGS_SIZE);
+    /* The V.92 model's flash is the larger. */
+    auto rom = load(rom_fopen(firmware, const_cast<char *>("rb")), COURIER_V92_ROM_SIZE);
+    if (rom.empty())
+        rom = load(rom_fopen(firmware, const_cast<char *>("rb")), COURIER_ROM_SIZE);
+    const auto updated = load(nvr_fopen(const_cast<char *>(updated_name(nvr_name, firmware).c_str()), const_cast<char *>("rb")), rom.size());
+
+    if (!rom.empty() && !updated.empty() && (courier_rom_model(updated.data(), updated.size()) == courier_rom_model(rom.data(), rom.size())))
+        return updated;
+    return rom;
+}
+
+size_t
+courier_board_firmware(const char *firmware, const char *nvr_name, uint8_t *rom, size_t size)
+{
+    const auto data = load_firmware(firmware, nvr_name);
+
+    if (data.size() > size)
+        return 0;
+    std::copy(data.begin(), data.end(), rom);
+    return data.size();
+}
+
+courier_board_t *
+courier_board_open(const char *firmware, const char *dsp_file, const char *nvr_name, int internal, unsigned switches,
+                   const courier_line_t *line)
+{
+    const auto   rom           = load_firmware(firmware, nvr_name);
+    const int    model         = courier_rom_model(rom.data(), rom.size());
+    const size_t settings_size = courier_settings_size(model);
+    const auto   dsp           = load(rom_fopen(dsp_file, const_cast<char *>("rb")),
+                                      (model == COURIER_MODEL_V92) ? COURIER_V92_DSP_ROM_SIZE : COURIER_DSP_ROM_SIZE);
+    auto         settings      = load(nvr_fopen(const_cast<char *>(nvr_name), const_cast<char *>("rb")), settings_size);
 
     if (rom.empty() || dsp.empty())
         return nullptr;
-    const std::string rom_name = updated_name(nvr_name, firmware);
-    const auto        updated  = load(nvr_fopen(const_cast<char *>(rom_name.c_str()), const_cast<char *>("rb")), rom.size());
-    if (!rom.empty() && !updated.empty() && (courier_rom_model(updated.data(), updated.size()) == courier_rom_model(rom.data(), rom.size())))
-        rom = updated;
     if (settings.empty()) {
-        settings.resize(COURIER_SETTINGS_SIZE);
-        courier_settings_factory(settings.data());
+        settings.resize(settings_size);
+        courier_settings_factory(settings.data(), settings.size());
     }
 
     /* Firmware without that country would not obey any command. */
     char country[COURIER_COUNTRY_LENGTH + 1] = "";
-    if (courier_rom_country(rom.data(), rom.size(), courier_settings_get(settings.data(), "COUNTRY"), country)) {
-        courier_settings_set(settings.data(), "COUNTRY", 0);
+    if (courier_rom_country(rom.data(), rom.size(), courier_settings_get(settings.data(), settings.size(), "COUNTRY"), country)) {
+        courier_settings_set_country(settings.data(), settings.size(), rom.data(), rom.size(), 0);
         courier_rom_country(rom.data(), rom.size(), 0, country);
     }
 
@@ -1526,7 +1571,7 @@ courier_board_open(const char *firmware, const char *nvr_name, int internal, uns
     board->modem = modem;
     board->path  = nvr_path(const_cast<char *>(nvr_name));
     board->saved = settings;
-    board->rom_path = nvr_path(const_cast<char *>(rom_name.c_str()));
+    board->rom_path = nvr_path(const_cast<char *>(updated_name(nvr_name, firmware).c_str()));
     board->rom_size = rom.size();
     if (line != nullptr) {
         board->line         = exchange().attach(digits(line->number));

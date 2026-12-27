@@ -34,11 +34,13 @@ public:
 
     QByteArray image() const { return settings; }
 
-    /* The EEPROM of the modem on a COM port, counting from 1, or of the
-       internal one for 0. A modem never used has the factory settings. */
-    static QByteArray load(int port);
+    /* The settings of the modem on a COM port, counting from 1, or of the
+       internal one for 0. A modem never used has the factory settings. The V.92
+       model has settings of its own, which save() knows by their size. */
+    static QByteArray load(int port, bool v92);
     static bool       save(int port, const QByteArray &image);
-    static QByteArray loadFirmware(const char *file);
+    /* Its firmware, from that file, or as the modem has updated it. */
+    static QByteArray loadFirmware(int port, bool v92, const char *file);
 
 private:
     using Choices = QList<QPair<QString, int>>;

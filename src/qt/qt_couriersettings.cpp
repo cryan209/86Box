@@ -45,11 +45,10 @@
 
 extern "C" {
 #include <86box/86box.h>
-#include <86box/mem.h>
 #include <86box/nvr.h>
-#include <86box/rom.h>
 }
 #include <86box/char_courier.h>
+#include <86box/char_courier_board.h>
 
 #include "../char/courier/courieremulib.h"
 
@@ -66,58 +65,58 @@ bytes(const QByteArray &image)
 }
 
 static QByteArray
-factorySettings()
+factorySettings(qsizetype size)
 {
-    QByteArray image(COURIER_SETTINGS_SIZE, 0);
-    courier_settings_factory(bytes(image));
+    QByteArray image(size, 0);
+    courier_settings_factory(bytes(image), image.size());
     return image;
 }
 
 static QString
-fileName(int port)
+fileName(int port, bool v92)
 {
     char name[32];
-    COURIER_NVR_NAME(name, port);
+    COURIER_NVR_NAME(name, port, v92);
     return QString::fromUtf8(nvr_path(name));
 }
 
 QByteArray
-CourierSettings::load(int port)
+CourierSettings::load(int port, bool v92)
 {
-    QFile file(fileName(port));
+    const int size = static_cast<int>(courier_settings_size(v92 ? COURIER_MODEL_V92 : COURIER_MODEL_20MHZ));
+    QFile     file(fileName(port, v92));
 
     if (file.open(QIODevice::ReadOnly)) {
         const QByteArray image = file.readAll();
-        if (image.size() == COURIER_SETTINGS_SIZE)
+        if (image.size() == size)
             return image;
     }
-    return factorySettings();
+    return factorySettings(size);
 }
 
 bool
 CourierSettings::save(int port, const QByteArray &image)
 {
-    QSaveFile file(fileName(port));
+    QSaveFile file(fileName(port, image.size() == COURIER_V92_SETTINGS_SIZE));
 
     return file.open(QIODevice::WriteOnly) && (file.write(image) == image.size()) && file.commit();
 }
 
 QByteArray
-CourierSettings::loadFirmware(const char *file)
+CourierSettings::loadFirmware(int port, bool v92, const char *file)
 {
-    QByteArray rom(COURIER_ROM_SIZE, 0);
-    FILE      *fp = (file != nullptr) ? rom_fopen(file, const_cast<char *>("rb")) : nullptr;
+    QByteArray rom(COURIER_V92_ROM_SIZE, 0);
+    char       name[32];
 
-    rom.resize((fp != nullptr) ? static_cast<int>(fread(rom.data(), 1, rom.size(), fp)) : 0);
-    if (fp != nullptr)
-        fclose(fp);
+    COURIER_NVR_NAME(name, port, v92);
+    rom.resize((file != nullptr) ? static_cast<int>(courier_board_firmware(file, name, bytes(rom), rom.size())) : 0);
     return rom;
 }
 
 int
 CourierSettings::get(const char *name) const
 {
-    return courier_settings_get(bytes(settings), name);
+    return courier_settings_get(bytes(settings), settings.size(), name);
 }
 
 void
@@ -125,7 +124,7 @@ CourierSettings::set(const char *name, int value)
 {
     if (showing)
         return;
-    courier_settings_set(bytes(settings), name, value);
+    courier_settings_set(bytes(settings), settings.size(), name, value);
     /* The same register can be on more than one page. */
     showSettings();
 }
@@ -239,8 +238,11 @@ CourierSettings::connectionPage()
     addChoice(form, tr("Connection speed"), "&N", fixed);
     addChoice(form, tr("Lowest speed"), "&U", lowest);
     addChoice(form, tr("Call with"), "B", { { tr("ITU standards"), 0 }, { tr("HST"), 1 } });
+    if (settings.size() == COURIER_V92_SETTINGS_SIZE)
+        addFlag(form, tr("V.92, which needs V.90"), "S58", 64, true);
     addFlag(form, tr("V.90"), "S58", 32, true);
-    addFlag(form, tr("x2"), "S58", 1, true);
+    if (settings.size() == COURIER_SETTINGS_SIZE) /* The V.92 model has none. */
+        addFlag(form, tr("x2"), "S58", 1, true);
     addFlag(form, tr("V.34"), "S56", 64, true);
     addFlag(form, tr("V.34 above 28800 bps"), "S56", 32, true);
     addFlag(form, tr("V.FC"), "S56", 128, true);
@@ -272,7 +274,7 @@ CourierSettings::addCountry(QFormLayout *form)
     connect(box, QOverload<int>::of(&QComboBox::currentIndexChanged), this, [this, box](int index) {
         if (showing || (index < 0))
             return;
-        courier_settings_set_country(bytes(settings), bytes(std::as_const(rom)), rom.size(), box->itemData(index).toInt());
+        courier_settings_set_country(bytes(settings), settings.size(), bytes(std::as_const(rom)), rom.size(), box->itemData(index).toInt());
         showSettings();
     });
     fields.append([this, box] { box->setCurrentIndex(box->findData(get("COUNTRY"))); });
@@ -286,18 +288,22 @@ CourierSettings::addCountry(QFormLayout *form)
 QWidget *
 CourierSettings::featuresPage()
 {
-    auto *page = new QWidget;
-    auto *form = new QFormLayout(page);
+    const bool v92  = settings.size() == COURIER_V92_SETTINGS_SIZE;
+    auto      *page = new QWidget;
+    auto      *form = new QFormLayout(page);
 
     auto *about = new QLabel(tr("What the modem was sold with. The commands on the other pages can only choose among these."));
     about->setWordWrap(true);
     form->addRow(about);
     addFlag(form, tr("Fax"), "FEATURES", COURIER_FEATURE_FAX);
-    addFlag(form, tr("V.32terbo"), "FEATURES", COURIER_FEATURE_TERBO);
-    addFlag(form, tr("x2 and V.90"), "FEATURES", COURIER_FEATURE_V90);
-    auto *always = new QLabel(tr("Firmware from April 1998 on always has x2 and V.90."));
-    always->setWordWrap(true);
-    form->addRow(always);
+    if (!v92) /* That model has it whatever this says. */
+        addFlag(form, tr("V.32terbo"), "FEATURES", COURIER_FEATURE_TERBO);
+    addFlag(form, v92 ? tr("V.90") : tr("x2 and V.90"), "FEATURES", COURIER_FEATURE_V90);
+    if (!v92) {
+        auto *always = new QLabel(tr("Firmware from April 1998 on always has x2 and V.90."));
+        always->setWordWrap(true);
+        form->addRow(always);
+    }
 
     addCountry(form);
 
@@ -351,11 +357,11 @@ CourierSettings::phonesPage()
         edit->setValidator(new QRegularExpressionValidator(dialable, edit));
         form->addRow(tr("Number %1").arg(slot) + Preferences::labelColon(), edit);
         connect(edit, &QLineEdit::textEdited, this, [this, slot](const QString &text) {
-            courier_settings_set_phone(bytes(settings), slot, text.toUpper().toLatin1().constData());
+            courier_settings_set_phone(bytes(settings), settings.size(), slot, text.toUpper().toLatin1().constData());
         });
         fields.append([this, edit, slot] {
             char number[COURIER_PHONE_LENGTH + 1];
-            courier_settings_get_phone(bytes(settings), slot, number);
+            courier_settings_get_phone(bytes(settings), settings.size(), slot, number);
             edit->setText(QString::fromLatin1(number));
         });
     }
@@ -399,7 +405,7 @@ CourierSettings::registersPage()
         { 54, tr("Bits: symbol rates and V.8 disabled") },
         { 55, tr("Bits: trellis codes disabled") },
         { 56, tr("Bits: V.34 options and V.FC disabled") },
-        { 58, tr("Bits: x2 and V.90 disabled") },
+        { 58, tr("Bits: x2, V.90 and V.92 disabled") },
         { 69, tr("Bits: serial Plug and Play disabled") }
     };
     auto *page   = new QWidget;
@@ -457,9 +463,9 @@ CourierSettings::importFile()
         return;
 
     QFile            file(name);
-    const QByteArray image = file.open(QIODevice::ReadOnly) ? file.read(COURIER_SETTINGS_SIZE + 1) : QByteArray();
-    if ((image.size() != COURIER_SETTINGS_SIZE) || !courier_settings_valid(bytes(image))) {
-        QMessageBox::critical(this, tr("Import modem settings"), tr("This is not a copy of a Courier modem's settings."));
+    const QByteArray image = file.open(QIODevice::ReadOnly) ? file.read(settings.size() + 1) : QByteArray();
+    if ((image.size() != settings.size()) || !courier_settings_valid(bytes(image), image.size())) {
+        QMessageBox::critical(this, tr("Import modem settings"), tr("This is not a copy of the settings of this model of Courier modem."));
         return;
     }
     settings = image;
@@ -488,8 +494,8 @@ CourierSettings::CourierSettings(const QByteArray &image, const QByteArray &rom,
 
     auto *layout = new QVBoxLayout(this);
     /* The firmware ignores a store it finds damaged. */
-    if (!courier_settings_valid(bytes(settings)))
-        settings = factorySettings();
+    if (!courier_settings_valid(bytes(settings), settings.size()))
+        settings = factorySettings(settings.size());
 
     auto *tabs = new QTabWidget;
     tabs->setUsesScrollButtons(false); /* The window is as wide as they are. */
@@ -505,7 +511,7 @@ CourierSettings::CourierSettings(const QByteArray &image, const QByteArray &rom,
     connect(buttons->addButton(tr("Import…"), QDialogButtonBox::ActionRole), &QPushButton::clicked, this, &CourierSettings::importFile);
     connect(buttons->addButton(tr("Export…"), QDialogButtonBox::ActionRole), &QPushButton::clicked, this, &CourierSettings::exportFile);
     connect(buttons->button(QDialogButtonBox::RestoreDefaults), &QPushButton::clicked, this, [this] {
-        settings = factorySettings();
+        settings = factorySettings(settings.size());
         showSettings();
     });
     connect(buttons, &QDialogButtonBox::accepted, this, &QDialog::accept);

@@ -53,11 +53,17 @@ enum {
     COURIER_OTHERS_NETWORK /* on hosts too, and any that know this one */
 };
 
-/* Starts a modem. firmware is the file with its flash. Its settings are kept in the NVR
-   file nvr_name. line is NULL if it has none. NULL if the ROMs are not there. */
-extern courier_board_t *courier_board_open(const char *firmware, const char *nvr_name, int internal,
+/* Starts a modem. firmware is the file with its flash, and dsp the one with the ROM inside
+   its signal processor. Its settings are kept in the NVR file nvr_name. line is NULL if it
+   has none. NULL if the ROMs are not there. */
+extern courier_board_t *courier_board_open(const char *firmware, const char *dsp, const char *nvr_name, int internal,
                                            unsigned switches, const courier_line_t *line);
 extern void             courier_board_close(courier_board_t *board);
+
+/* The flash that a modem would start with: the file firmware, or what the modem made of it
+   with an update, which is kept beside its settings. Returns its size, 0 if it is not there
+   or larger than size. */
+extern size_t courier_board_firmware(const char *firmware, const char *nvr_name, uint8_t *rom, size_t size);
 
 /* A millisecond of the machine's time has passed. Waits if the modem, which
    has a thread of its own, is too far behind. */

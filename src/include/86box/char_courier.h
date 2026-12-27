@@ -18,7 +18,8 @@
 #include <stdint.h>
 
 /* The ROM inside its signal processor. */
-#define COURIER_ROM_DSP "roms/modem/courier/tms320c5x.bin"
+#define COURIER_ROM_DSP     "roms/modem/courier/tms320c5x.bin"
+#define COURIER_ROM_DSP_V92 "roms/modem/courier/tms320c52.bin"
 
 /* The front panel, left to right. HS is left out: which output of the
    modem's board drives it is not known. */
@@ -52,13 +53,14 @@ enum {
 };
 
 /* The NVR file with the settings of the built-in modem on a COM port, counting
-   from 1, or of the internal one for 0. */
-#define COURIER_NVR_NAME(str, port)                             \
-    do {                                                        \
-        if ((port) > 0)                                         \
-            snprintf(str, sizeof(str), "courier_com%i.nvr", (port)); \
-        else                                                    \
-            snprintf(str, sizeof(str), "courier_isa.nvr");      \
+   from 1, or of the internal one for 0. Those of the V.92 model are not like the
+   others', and have a file of their own. */
+#define COURIER_NVR_NAME(str, port, v92)                                              \
+    do {                                                                              \
+        if ((port) > 0)                                                               \
+            snprintf(str, sizeof(str), "courier_com%i%s.nvr", (port), (v92) ? "_v92" : ""); \
+        else                                                                          \
+            snprintf(str, sizeof(str), "courier_isa%s.nvr", (v92) ? "_v92" : "");     \
     } while (0)
 
 #ifdef __cplusplus
@@ -101,11 +103,16 @@ enum {
    Each is for one model of the modem, and the choice of it is that of the model too. What
    its name here starts with says which: COURIER_MODELS has those, but for the first. */
 #define COURIER_MODELS \
-    { { "", "20 MHz" }, { "25_", "25 MHz" } }
+    { { "", "20 MHz" }, { "25_", "25 MHz" }, { COURIER_V92, "25 MHz with V.92" } }
+#define COURIER_V92 "v92_"
 
 #define COURIER_FIRMWARE(text, id, file)                                                       \
     { .name = text, .internal_name = id, .bios_type = BIOS_NORMAL, .files_no = 2,              \
       .size = 524288, .files = { "roms/modem/courier/" file, COURIER_ROM_DSP, "" } }
+
+#define COURIER_FIRMWARE_V92(text, id, file)                                                   \
+    { .name = text, .internal_name = COURIER_V92 id, .bios_type = BIOS_NORMAL, .files_no = 2,  \
+      .size = 1048576, .files = { "roms/modem/courier/" file, COURIER_ROM_DSP_V92, "" } }
 
 #define COURIER_FIRMWARE_CONFIG                                                                \
     { .name = "firmware", .description = "Firmware", .type = CONFIG_BIOS,                      \
@@ -120,6 +127,8 @@ enum {
                 COURIER_FIRMWARE("6.5.4, V.34, September 1996", "v654", "courier654.bin"),     \
                 COURIER_FIRMWARE("ID_SDL 4.03 (7.4.16), V.90 and x2, 2000", "25_v403", "courier403_25.bin"),\
                 COURIER_FIRMWARE("7.3.14, V.90 and x2, March 1998", "25_v7314", "courier7314_25.bin"),\
+                COURIER_FIRMWARE_V92("2.3.33 (3453C), V.92 and V.90", "3453c", "courier3453c.bin"),\
+                COURIER_FIRMWARE_V92("2.2.09 (3453B/C), V.92 and V.90", "3453bc", "courier3453bc.bin"),\
                 { .files_no = 0 } } }
 
 /* And what follows it. */
@@ -172,7 +181,8 @@ enum {
     { .name = "password", .description = "Password", .type = CONFIG_STRING, .default_string = "" }, \
     { .name = "modem_standard", .description = "Other end", .type = CONFIG_SELECTION,          \
       .default_int = MODEM_SOUND_STD_V90,                                                      \
-      .selection = { { .description = "V.90 (56000 bps)", .value = MODEM_SOUND_STD_V90 },      \
+      .selection = { { .description = "V.92 (56000 bps, 48000 bps up)", .value = MODEM_SOUND_STD_V92 }, \
+                     { .description = "V.90 (56000 bps)", .value = MODEM_SOUND_STD_V90 },      \
                      { .description = "x2 (56000 bps)", .value = MODEM_SOUND_STD_X2 },         \
                      { .description = "V.34 (33600 bps)", .value = MODEM_SOUND_STD_V34 },      \
                      { .description = "" } } },                                                \

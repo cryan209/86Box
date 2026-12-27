@@ -77,6 +77,7 @@ typedef struct {
 
     courier_board_t *board;    /* NULL if its ROMs are not there */
     const char      *firmware; /* its file */
+    const char      *dsp;      /* and its signal processor's */
     pc_timer_t       timer;
     int              account; /* as the lamps show it */
 
@@ -170,6 +171,9 @@ courier_queue(char_courier_t *dev, uint8_t tag, uint8_t val)
 static void
 courier_send_format(char_courier_t *dev)
 {
+    /* Seven two-byte records must fit together, even after a short write. */
+    if (TX_SIZE - dev->tx_len < 14)
+        courier_flush(dev);
     courier_queue(dev, TAG_DATA_BITS, dev->port->com.data_bits);
     courier_queue(dev, TAG_PARITY, dev->port->com.parity);
     courier_queue(dev, TAG_STOP_BITS, dev->port->com.stop_bits);
@@ -413,10 +417,11 @@ courier_create(const device_t *info, int instance, int com_port)
 
     dev->instance = instance;
 
-    const int line = device_get_config_int("line");
-    char      nvr_name[32];
+    const int   line    = device_get_config_int("line");
+    const char *version = device_get_config_bios("firmware");
+    char        nvr_name[32];
 
-    COURIER_NVR_NAME(nvr_name, com_port);
+    COURIER_NVR_NAME(nvr_name, com_port, !strncmp(version, COURIER_V92, strlen(COURIER_V92)));
     const courier_line_t settings = {
         .number   = device_get_config_string("number"),
         .internet = (line == COURIER_LINE_OUTSIDE) ? device_get_config_string("internet_number") : NULL,
@@ -430,8 +435,9 @@ courier_create(const device_t *info, int instance, int com_port)
         .sip_port     = device_get_config_int("sip_port"),
         .sip_alaw     = device_get_config_int("sip_law")
     };
-    dev->firmware = device_get_bios_file(info, device_get_config_bios("firmware"), 0);
-    dev->board    = courier_board_open(dev->firmware, nvr_name, com_port == 0, courier_switches(),
+    dev->firmware = device_get_bios_file(info, version, 0);
+    dev->dsp      = device_get_bios_file(info, version, 1);
+    dev->board    = courier_board_open(dev->firmware, dev->dsp, nvr_name, com_port == 0, courier_switches(),
                                        (line != COURIER_LINE_NONE) ? &settings : NULL);
 
     atomic_store(&lamps_lit[instance], 0);
@@ -451,7 +457,7 @@ courier_start(char_courier_t *dev)
         timer_add(&dev->timer, courier_board_timer, dev, 0);
         timer_on_auto(&dev->timer, 1000.0);
     } else
-        pclog("Courier: %s or %s is missing, or not what it should be\n", dev->firmware, COURIER_ROM_DSP);
+        pclog("Courier: %s or %s is missing, or not what it should be\n", dev->firmware, dev->dsp);
 }
 
 void

@@ -84,6 +84,12 @@ extern "C" {
 #    include <devguid.h>
 #endif
 
+/* The models of the Courier, and what the names of their firmware start with. */
+static constexpr struct {
+    const char *prefix;
+    const char *name;
+} courier_models[] = COURIER_MODELS;
+
 device_t *cfg_dev = NULL;
 
 DeviceConfig::DeviceConfig(QWidget *parent)
@@ -726,17 +732,20 @@ DeviceConfig::ConfigureDevice(const _device_ *device, int instance, Settings *se
     /* The modem's own settings are not in the configuration but in its
        EEPROM, which is only written if this dialog is accepted. */
     const bool is_courier = (device == &courier_isa_device) || (device == &char_courier_com_device);
-    QByteArray courier_image;
+    QByteArray courier_images[2]; /* the V.92 model's is the second */
     if (is_courier) {
         auto *button = new QPushButton(tr("Modem settings…"));
         button->setObjectName(QStringLiteral("courier_settings"));
-        connect(button, &QPushButton::clicked, &dc, [&dc, &courier_image, device, instance] {
-            const auto version = dc.findChild<QComboBox *>("firmware")->currentData().toString().toUtf8();
+        connect(button, &QPushButton::clicked, &dc, [&dc, &courier_images, device, instance] {
+            const auto *model = dc.findChild<QComboBox *>("courier_model");
+            const bool  v92   = !strcmp(courier_models[model->currentData().toInt()].prefix, COURIER_V92);
+            auto       &image = courier_images[v92];
+            const auto  version = dc.findChild<QComboBox *>("firmware")->currentData().toString().toUtf8();
 
-            CourierSettings editor(courier_image.isEmpty() ? CourierSettings::load(instance) : courier_image,
-                                   CourierSettings::loadFirmware(device_get_bios_file(device, version.constData(), 0)), &dc);
+            CourierSettings editor(image.isEmpty() ? CourierSettings::load(instance, v92) : image,
+                                   CourierSettings::loadFirmware(instance, v92, device_get_bios_file(device, version.constData(), 0)), &dc);
             if (editor.exec() == QDialog::Accepted)
-                courier_image = editor.image();
+                image = editor.image();
         });
         int                   row = -1;
         QFormLayout::ItemRole role;
@@ -750,16 +759,12 @@ DeviceConfig::ConfigureDevice(const _device_ *device, int instance, Settings *se
             QVariant data;
             int      model;
         };
-        static constexpr struct {
-            const char *prefix;
-            const char *name;
-        } models[]         = COURIER_MODELS;
         auto          *firmware = dc.findChild<QComboBox *>("firmware");
         auto          *model    = new QComboBox;
         QList<Version> versions;
         const auto     model_of = [](const char *id) {
-            for (int i = static_cast<int>(std::size(models)) - 1; i > 0; i--)
-                if (!strncmp(id, models[i].prefix, strlen(models[i].prefix)))
+            for (int i = static_cast<int>(std::size(courier_models)) - 1; i > 0; i--)
+                if (!strncmp(id, courier_models[i].prefix, strlen(courier_models[i].prefix)))
                     return i;
             return 0;
         };
@@ -767,9 +772,9 @@ DeviceConfig::ConfigureDevice(const _device_ *device, int instance, Settings *se
             const auto data = firmware->itemData(i);
             versions.append({ firmware->itemText(i), data, model_of(config->bios[data.toInt()].internal_name) });
         }
-        for (int i = 0; i < static_cast<int>(std::size(models)); i++)
+        for (int i = 0; i < static_cast<int>(std::size(courier_models)); i++)
             if (std::any_of(versions.cbegin(), versions.cend(), [i](const Version &version) { return version.model == i; }))
-                model->addItem(tr(models[i].name), i);
+                model->addItem(tr(courier_models[i].name), i);
         model->setObjectName(QStringLiteral("courier_model"));
         model->setEnabled(model->count() > 1);
         const auto list_versions = [firmware, model, versions](const QVariant &chosen) {
@@ -903,8 +908,11 @@ DeviceConfig::ConfigureDevice(const _device_ *device, int instance, Settings *se
         if (config == NULL)
             return 0;
 
-        if (!courier_image.isEmpty() && (courier_image != CourierSettings::load(instance))) {
-            if (!CourierSettings::save(instance, courier_image))
+        for (const bool v92 : { false, true }) {
+            const auto &image = courier_images[v92];
+            if (image.isEmpty() || (image == CourierSettings::load(instance, v92)))
+                continue;
+            if (!CourierSettings::save(instance, image))
                 QMessageBox::critical(settings, tr("Modem settings"), tr("The file could not be written."));
             has_changed |= 1;
         }

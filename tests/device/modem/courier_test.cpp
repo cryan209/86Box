@@ -56,7 +56,7 @@ factory()
 {
     std::vector<uint8_t> settings(COURIER_SETTINGS_SIZE);
 
-    courier_settings_factory(settings.data());
+    courier_settings_factory(settings.data(), settings.size());
     return settings;
 }
 
@@ -80,22 +80,22 @@ TEST(CourierSettings, FactoryImageIsValid)
 {
     auto settings = factory();
 
-    EXPECT_TRUE(courier_settings_valid(settings.data()));
+    EXPECT_TRUE(courier_settings_valid(settings.data(), settings.size()));
     settings[0] ^= 0xff;
-    EXPECT_FALSE(courier_settings_valid(settings.data()));
+    EXPECT_FALSE(courier_settings_valid(settings.data(), settings.size()));
 }
 
 TEST(CourierSettings, ChangesStayValidAndApart)
 {
     auto      settings = factory();
-    const int s7       = courier_settings_get(settings.data(), "S7");
+    const int s7       = courier_settings_get(settings.data(), settings.size(), "S7");
 
-    EXPECT_EQ(courier_settings_set(settings.data(), "S0", 3), 0);
-    EXPECT_EQ(courier_settings_set(settings.data(), "&B", 2), 0);
-    EXPECT_EQ(courier_settings_get(settings.data(), "S0"), 3);
-    EXPECT_EQ(courier_settings_get(settings.data(), "&B"), 2);
-    EXPECT_EQ(courier_settings_get(settings.data(), "S7"), s7);
-    EXPECT_TRUE(courier_settings_valid(settings.data()));
+    EXPECT_EQ(courier_settings_set(settings.data(), settings.size(), "S0", 3), 0);
+    EXPECT_EQ(courier_settings_set(settings.data(), settings.size(), "&B", 2), 0);
+    EXPECT_EQ(courier_settings_get(settings.data(), settings.size(), "S0"), 3);
+    EXPECT_EQ(courier_settings_get(settings.data(), settings.size(), "&B"), 2);
+    EXPECT_EQ(courier_settings_get(settings.data(), settings.size(), "S7"), s7);
+    EXPECT_TRUE(courier_settings_valid(settings.data(), settings.size()));
 }
 
 TEST(CourierSettings, RejectsWhatDoesNotFit)
@@ -103,9 +103,9 @@ TEST(CourierSettings, RejectsWhatDoesNotFit)
     auto       settings = factory();
     const auto before   = settings;
 
-    EXPECT_EQ(courier_settings_get(settings.data(), "&D"), -1);
-    EXPECT_EQ(courier_settings_set(settings.data(), "S0", 256), -1);
-    EXPECT_EQ(courier_settings_set(settings.data(), "nonsense", 1), -1);
+    EXPECT_EQ(courier_settings_get(settings.data(), settings.size(), "&D"), -1);
+    EXPECT_EQ(courier_settings_set(settings.data(), settings.size(), "S0", 256), -1);
+    EXPECT_EQ(courier_settings_set(settings.data(), settings.size(), "nonsense", 1), -1);
     EXPECT_EQ(settings, before);
 }
 
@@ -114,49 +114,86 @@ TEST(CourierSettings, KeepsTelephoneNumbers)
     auto settings = factory();
     char number[COURIER_PHONE_LENGTH + 1];
 
-    EXPECT_EQ(courier_settings_set_phone(settings.data(), 5, "9,555-0102"), 0);
-    courier_settings_get_phone(settings.data(), 5, number);
+    EXPECT_EQ(courier_settings_set_phone(settings.data(), settings.size(), 5, "9,555-0102"), 0);
+    courier_settings_get_phone(settings.data(), settings.size(), 5, number);
     EXPECT_STREQ(number, "9,555-0102");
-    courier_settings_get_phone(settings.data(), 4, number);
+    courier_settings_get_phone(settings.data(), settings.size(), 4, number);
     EXPECT_STREQ(number, "");
 
-    EXPECT_EQ(courier_settings_set_phone(settings.data(), 0, "hello"), -1);
-    EXPECT_EQ(courier_settings_set_phone(settings.data(), 0, std::string(COURIER_PHONE_LENGTH + 1, '1').c_str()), -1);
-    EXPECT_TRUE(courier_settings_valid(settings.data()));
+    EXPECT_EQ(courier_settings_set_phone(settings.data(), settings.size(), 0, "hello"), -1);
+    EXPECT_EQ(courier_settings_set_phone(settings.data(), settings.size(), 0, std::string(COURIER_PHONE_LENGTH + 1, '1').c_str()), -1);
+    EXPECT_TRUE(courier_settings_valid(settings.data(), settings.size()));
 }
 
-/* What a modem was sold with. */
-TEST(CourierSettings, KeepsFeaturesAndCountry)
+/* The V.92 model has other settings, in another form, under the same names. */
+TEST(CourierSettings, KeepsThoseOfTheV92ModelToo)
 {
-    const int  all      = COURIER_FEATURE_FAX | COURIER_FEATURE_TERBO | COURIER_FEATURE_V90;
-    auto       settings = factory();
-    const auto before   = settings;
+    std::vector<uint8_t> settings(courier_settings_size(COURIER_MODEL_V92));
+    char                 number[COURIER_PHONE_LENGTH + 1];
 
-    EXPECT_EQ(courier_settings_get(settings.data(), "FEATURES"), all);
-    EXPECT_EQ(courier_settings_get(settings.data(), "COUNTRY"), 0);
-    for (const int value : { 1, 8, -2 })
-        EXPECT_EQ(courier_settings_set(settings.data(), "FEATURES", value), -1);
-    for (const int value : { -1, 256 })
-        EXPECT_EQ(courier_settings_set(settings.data(), "COUNTRY", value), -1);
-    EXPECT_EQ(settings, before);
+    ASSERT_EQ(settings.size(), COURIER_V92_SETTINGS_SIZE);
+    EXPECT_FALSE(courier_settings_valid(settings.data(), settings.size()));
+    courier_settings_factory(settings.data(), settings.size());
+    EXPECT_TRUE(courier_settings_valid(settings.data(), settings.size()));
 
-    for (const int country : { 16, 1, 255, 0 }) {
-        EXPECT_EQ(courier_settings_set(settings.data(), "COUNTRY", country), 0);
+    EXPECT_EQ(courier_settings_set(settings.data(), settings.size(), "S0", 3), 0);
+    EXPECT_EQ(courier_settings_get(settings.data(), settings.size(), "S0"), 3);
+    EXPECT_EQ(courier_settings_set_phone(settings.data(), settings.size(), 5, "9,555-0102"), 0);
+    courier_settings_get_phone(settings.data(), settings.size(), 5, number);
+    EXPECT_STREQ(number, "9,555-0102");
+    EXPECT_TRUE(courier_settings_valid(settings.data(), settings.size()));
+}
+
+/* Which features a modem was sold with. */
+TEST(CourierSettings, KeepsFeatures)
+{
+    for (const int model : { COURIER_MODEL_20MHZ, COURIER_MODEL_V92 }) {
+        std::vector<uint8_t> settings(courier_settings_size(model));
+        const int            all = COURIER_FEATURE_FAX | COURIER_FEATURE_TERBO | COURIER_FEATURE_V90;
+
+        courier_settings_factory(settings.data(), settings.size());
+        const auto before = settings;
+        EXPECT_EQ(courier_settings_get(settings.data(), settings.size(), "FEATURES"), all);
         for (const int value : { 0, COURIER_FEATURE_FAX, COURIER_FEATURE_TERBO, COURIER_FEATURE_V90, all }) {
-            EXPECT_EQ(courier_settings_set(settings.data(), "FEATURES", value), 0);
-            EXPECT_EQ(courier_settings_get(settings.data(), "FEATURES"), value);
-            EXPECT_EQ(courier_settings_get(settings.data(), "COUNTRY"), country);
-            EXPECT_TRUE(courier_settings_valid(settings.data()));
+            EXPECT_EQ(courier_settings_set(settings.data(), settings.size(), "FEATURES", value), 0);
+            EXPECT_EQ(courier_settings_get(settings.data(), settings.size(), "FEATURES"), value);
+            EXPECT_TRUE(courier_settings_valid(settings.data(), settings.size()));
         }
+        EXPECT_EQ(settings, before);
+        EXPECT_EQ(courier_settings_set(settings.data(), settings.size(), "FEATURES", 1), -1);
+        EXPECT_EQ(courier_settings_set(settings.data(), settings.size(), "FEATURES", -2), -1);
+        EXPECT_EQ(courier_settings_set(settings.data(), settings.size(), "FEATURES", 8), -1);
+        EXPECT_EQ(settings, before);
     }
-    EXPECT_EQ(settings, before);
 
-    /* There are three copies, and one of them can be damaged. */
-    courier_settings_set(settings.data(), "COUNTRY", 16);
-    for (const int at : { 0xcb, 0xcc, 0xcd }) {
+    /* The EEPROM has three copies, and one of them can be damaged. */
+    auto settings = factory();
+    courier_settings_set(settings.data(), settings.size(), "FEATURES", COURIER_FEATURE_TERBO);
+    for (const int at : { 0xbc, 0xbd, 0xbe }) {
         auto damaged = settings;
         damaged[at] ^= 0x55;
-        EXPECT_EQ(courier_settings_get(damaged.data(), "COUNTRY"), 16);
+        EXPECT_EQ(courier_settings_get(damaged.data(), damaged.size(), "FEATURES"), COURIER_FEATURE_TERBO);
+    }
+}
+
+TEST(CourierSettings, KeepsTheCountry)
+{
+    for (const int model : { COURIER_MODEL_20MHZ, COURIER_MODEL_V92 }) {
+        std::vector<uint8_t> settings(courier_settings_size(model));
+
+        courier_settings_factory(settings.data(), settings.size());
+        const auto before = settings;
+        EXPECT_EQ(courier_settings_get(settings.data(), settings.size(), "COUNTRY"), 0);
+        EXPECT_EQ(courier_settings_set(settings.data(), settings.size(), "COUNTRY", -1), -1);
+        EXPECT_EQ(courier_settings_set(settings.data(), settings.size(), "COUNTRY", 256), -1);
+        EXPECT_EQ(settings, before);
+        for (const int country : { 27, 8, 1, 0 }) {
+            EXPECT_EQ(courier_settings_set(settings.data(), settings.size(), "COUNTRY", country), 0);
+            EXPECT_EQ(courier_settings_get(settings.data(), settings.size(), "COUNTRY"), country);
+            EXPECT_EQ(courier_settings_get(settings.data(), settings.size(), "FEATURES"),
+                      COURIER_FEATURE_FAX | COURIER_FEATURE_TERBO | COURIER_FEATURE_V90);
+            EXPECT_TRUE(courier_settings_valid(settings.data(), settings.size()));
+        }
     }
 }
 
@@ -177,6 +214,17 @@ TEST(CourierTones, FollowTheCountry)
     EXPECT_FALSE(country_tones("Czech Rep").dial.on(400 * 8));
     EXPECT_EQ(country_tones("CTR21").dial.a, 425);
     EXPECT_NE(country_tones("India").dial.a, country_tones("Indonesia").dial.a);
+}
+
+TEST(CourierSettings, LeavesOtherSizesAlone)
+{
+    std::vector<uint8_t> settings(1000);
+    const auto           before = settings;
+
+    courier_settings_factory(settings.data(), settings.size());
+    EXPECT_EQ(courier_settings_set(settings.data(), settings.size(), "S0", 3), -1);
+    EXPECT_FALSE(courier_settings_valid(settings.data(), settings.size()));
+    EXPECT_EQ(settings, before);
 }
 
 TEST(CourierLine, HearsEachDigitOnce)
@@ -356,20 +404,20 @@ TEST(CourierBoard, FindsTheCountriesOfItsFirmware)
         rom[0x1000 + entry + 30] = 3;
         rom[0x1000 + entry + 37] = 85;
         rom[0x1000 + entry + 49] = 13;
-        EXPECT_EQ(courier_settings_set_country(settings.data(), rom.data(), rom.size(), 3), -1);
+        EXPECT_EQ(courier_settings_set_country(settings.data(), settings.size(), rom.data(), rom.size(), 3), -1);
         EXPECT_EQ(settings, factory());
         if (entry != 121)
             continue;
-        EXPECT_EQ(courier_settings_set_country(settings.data(), rom.data(), rom.size(), 1), 0);
-        EXPECT_EQ(courier_settings_get(settings.data(), "COUNTRY"), 1);
-        EXPECT_EQ(courier_settings_get(settings.data(), "S6"), 4);
-        EXPECT_EQ(courier_settings_get(settings.data(), "S7"), 55);
-        EXPECT_EQ(courier_settings_get(settings.data(), "S8"), 3);
-        EXPECT_EQ(courier_settings_get(settings.data(), "S11"), 85);
-        EXPECT_EQ(courier_settings_get(settings.data(), "S39"), 13);
-        EXPECT_EQ(courier_settings_set_country(settings.data(), rom.data(), rom.size(), 0), 0);
-        EXPECT_EQ(courier_settings_get(settings.data(), "S39"), 8); /* the table has 0 */
-        EXPECT_TRUE(courier_settings_valid(settings.data()));
+        EXPECT_EQ(courier_settings_set_country(settings.data(), settings.size(), rom.data(), rom.size(), 1), 0);
+        EXPECT_EQ(courier_settings_get(settings.data(), settings.size(), "COUNTRY"), 1);
+        EXPECT_EQ(courier_settings_get(settings.data(), settings.size(), "S6"), 4);
+        EXPECT_EQ(courier_settings_get(settings.data(), settings.size(), "S7"), 55);
+        EXPECT_EQ(courier_settings_get(settings.data(), settings.size(), "S8"), 3);
+        EXPECT_EQ(courier_settings_get(settings.data(), settings.size(), "S11"), 85);
+        EXPECT_EQ(courier_settings_get(settings.data(), settings.size(), "S39"), 13);
+        EXPECT_EQ(courier_settings_set_country(settings.data(), settings.size(), rom.data(), rom.size(), 0), 0);
+        EXPECT_EQ(courier_settings_get(settings.data(), settings.size(), "S39"), 8); /* the table has 0 */
+        EXPECT_TRUE(courier_settings_valid(settings.data(), settings.size()));
     }
 }
 
