@@ -57,6 +57,7 @@ extern "C" {
 #include <86box/modem/modem_softmodem.h>
 
 #include "char_courier_sip.hpp"
+#include "courier/carrier.hpp"
 #include "courier/courieremulib.h"
 #include "courier/telephone.hpp"
 
@@ -1139,7 +1140,7 @@ struct courier_board_t {
     int                  typed   = 0;       /* since the computer did */
     int                  pluses  = 0;
     int                  pause   = 0;       /* before up goes to the modem */
-    bool                 dropped = false;
+    courier_board::CarrierDetect carrier_detect;
     bool                 carrier = true;    /* as it last was */
     bool                 spoke   = false;   /* when it came, or since: that can take a while */
     bool                 no_rts  = false;   /* when the modem was stopped */
@@ -1365,14 +1366,7 @@ struct courier_board_t {
 
         std::lock_guard<std::mutex> lock(mutex);
         unsigned now = courier_status(modem) | (ringing ? 0x40 : 0);
-        /* Once the DTE has hung up and the local peer has disconnected,
-           report carrier loss without waiting for the DSP silence timer.
-           Keep it low until the firmware catches up, even if DTR rises. */
-        if (!(now & COURIER_DCD))
-            dropped = false;
-        else if (peer_down && !(signals & COURIER_DTR) && (status & COURIER_DCD))
-            dropped = true;
-        if (dropped)
+        if (!carrier_detect.report(now & COURIER_DCD, courier_off_hook(modem), signals & COURIER_DTR, peer_down))
             now &= ~COURIER_DCD;
         if (now != status)
             put(1, uint8_t(status = now));

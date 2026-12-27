@@ -20,10 +20,36 @@
 #include <gtest/gtest.h>
 
 #include "../../../src/char/courier/boot_block_flash.hpp"
+#include "../../../src/char/courier/carrier.hpp"
 #include "../../../src/char/courier/courieremulib.h"
 #include "../../../src/char/courier/telephone.hpp"
 
 namespace {
+
+TEST(CourierCarrier, WaitsForBothHangupAndPeerDisconnect)
+{
+    courier_board::CarrierDetect cd;
+    EXPECT_FALSE(cd.report(false, true, true, false));
+    EXPECT_TRUE(cd.report(true, true, true, false));
+    EXPECT_TRUE(cd.report(true, true, false, false));
+    EXPECT_TRUE(cd.report(true, true, true, true));
+    EXPECT_FALSE(cd.report(true, true, false, true));
+    EXPECT_FALSE(cd.report(true, true, true, true));
+    EXPECT_FALSE(cd.report(false, false, true, false));
+    EXPECT_FALSE(cd.report(false, true, true, false));
+    EXPECT_TRUE(cd.report(true, true, true, false));
+}
+
+TEST(CourierCarrier, PreservesForcedCarrierAcrossCalls)
+{
+    courier_board::CarrierDetect cd;
+    EXPECT_TRUE(cd.report(true, false, true, false));
+    for (int call = 0; call < 2; call++) {
+        EXPECT_TRUE(cd.report(true, true, true, false));
+        EXPECT_TRUE(cd.report(true, true, false, true));
+        EXPECT_TRUE(cd.report(true, false, false, false));
+    }
+}
 
 std::vector<uint8_t>
 factory()
