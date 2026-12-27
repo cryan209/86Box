@@ -1418,6 +1418,7 @@ sm_start_v90_call(modem_softmodem_t *sm, bool originate)
         }
     }
 
+    sm->v90m_cbs.courier = sm->courier != 0;
     if (!v90m_claim(&sm->v90m_cbs)) {
         pclog("Softmodem: Another modem is using v90modem -> BUSY\n");
         sm_teardown_data(sm);

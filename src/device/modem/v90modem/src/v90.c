@@ -679,6 +679,7 @@ struct v90_state_s {
     bool             dil_early_s;   /* an S candidate came in the first cycle */
     bool             v92_ri_on_frame;           /* CPt seen: Ri at next frame */
     bool             v92_phase3;
+    int              trn1d_symbols;
     bool             v92_trn1u_trained;
     bool             v92_su_seen;
     bool             v92_su_bar_seen;
@@ -4520,7 +4521,7 @@ static uint8_t v90_phase3_codeword(v90_state_t *s)
                             "3 2 1 2 3 1 scaled)\n", shape_amp);
             }
             s->sample_count++;
-            if (s->sample_count >= v90_trn1d_len()) {
+            if (s->sample_count >= s->trn1d_symbols) {
                 fprintf(stderr, "[V90] Phase 3: TRN1d complete (%d symbols), starting Jd\n",
                         s->sample_count);
                 s->tx_phase = V90_TX_JD;
@@ -5253,6 +5254,7 @@ v90_state_t *v90_init(int baud_rate,
         return NULL;
 
     s->law = law;
+    s->trn1d_symbols = v90_trn1d_len();
     s->tx_phase = V90_TX_PHASE2;
     s->u_info = 80;  /* Default U_INFO (safe mid-range value) */
     v90_scrambler_init(&s->scrambler);
@@ -5433,6 +5435,13 @@ void v90_enable_v92_phase3(v90_state_t *s)
     if (!s)
         return;
     s->v92_phase3 = true;
+#ifdef V90MODEM_EMBEDDED
+    /* The Courier 3453C often requests a retrain during Jd with 20004
+     * symbols of TRN1d. Give it a longer Jd by ending TRN1d after 1500 ms
+     * (2000 complete six-symbol frames). V.90 retains its own Jd timeout. */
+    if (v90m_courier_peer() && !getenv("ME_V90_TRN1D_SYMBOLS"))
+        s->trn1d_symbols = 12000;
+#endif
     v90_build_jp(s);
 }
 

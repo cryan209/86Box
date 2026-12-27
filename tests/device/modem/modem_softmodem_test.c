@@ -37,7 +37,8 @@ int v90m_put_used(void) { return line_used; }
 bool v90m_is_hungup(void) { return false; }
 void v90m_end_call(void) { line_ended++; }
 void v90m_init(UNUSED(int verbose)) { }
-bool v90m_claim(UNUSED(const v90m_callbacks_t *cbs)) { return true; }
+static bool claimed_courier;
+bool v90m_claim(const v90m_callbacks_t *cbs) { claimed_courier = cbs->courier; return true; }
 void v90m_destroy(void) { }
 void v90m_set_v8bis(UNUSED(bool enabled)) { }
 void v90m_start_call(UNUSED(int law), UNUSED(const char *mode), UNUSED(bool originate)) { }
@@ -253,6 +254,26 @@ test_hangup_with_stalled_guest(void)
 }
 
 static int
+test_courier_training_scope(void)
+{
+    modem_softmodem_t *sm = online(true);
+
+    sm->standard = MODEM_SOUND_STD_V92;
+    sm->courier  = 115200;
+    sm_start_v90_call(sm, false);
+    CHECK(claimed_courier);
+    sm_end_v90_call(sm);
+
+    /* A subsequent generic modem must not inherit Courier timing. */
+    sm->courier = 0;
+    sm_start_v90_call(sm, false);
+    CHECK(!claimed_courier);
+    sm_end_v90_call(sm);
+    finish(sm);
+    return 0;
+}
+
+static int
 test_ppp_close(void)
 {
     modem_softmodem_t *sm  = online(true);
@@ -339,6 +360,7 @@ main(void)
 
     failed |= test_data_before_hangup();
     failed |= test_hangup_with_stalled_guest();
+    failed |= test_courier_training_scope();
     failed |= test_ppp_close();
     failed |= test_telnet();
     failed |= test_long_slip_frame();

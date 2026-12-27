@@ -36,6 +36,7 @@ typedef struct v90m_callbacks_t {
     v90m_connected_cb_t    on_connected;
     v90m_disconnected_cb_t on_disconnected;
     void                  *priv;
+    bool                   courier;
 } v90m_callbacks_t;
 
 /* Each modem that may make calls does the first of these, and the other when it is

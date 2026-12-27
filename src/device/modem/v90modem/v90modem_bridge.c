@@ -217,6 +217,12 @@ v90m_end_call_locked(void)
     me_on_sip_disconnected();
 }
 
+int
+v90m_courier_peer(void)
+{
+    return g_cbs.courier;
+}
+
 bool
 v90m_claim(const v90m_callbacks_t *cbs)
 {

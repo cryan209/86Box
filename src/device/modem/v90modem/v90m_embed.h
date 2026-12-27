@@ -23,6 +23,7 @@
 #    include <time.h>
 
 extern int g_v90m_verbose;
+int v90m_courier_peer(void);
 
 /* The diagnostic dumps the environment variables ask for hold call data, so
    create them readable and writable by the user alone. */
