@@ -635,9 +635,12 @@ machine_at_prosignia300_init(const machine_t *model)
     pci_register_slot(0x0f, PCI_CARD_SOUTHBRIDGE, 0, 0, 0, 0);
     pci_register_slot(0x0b, PCI_CARD_NETWORK, 0, 2, 0, 0);
     pci_register_slot(0x0c, PCI_CARD_SCSI, 1, 0, 0, 0);
-    /* Slot 4 shares EISA and PCI; exclusivity still needs a board option. */
-    pci_register_slot(0x0e, PCI_CARD_NORMAL, 5, 6, 5, 6);
+    /* Slot 5 (0Dh) is PCI only; slot 4 (0Eh) takes a PCI or an EISA card.
+       Cards fill slots in this order, so list slot 5 first to leave slot 4
+       to EISA until a second PCI card needs it. Nothing stops both kinds
+       claiming slot 4; that still needs a board option. */
     pci_register_slot(0x0d, PCI_CARD_NORMAL, 7, 8, 7, 8);
+    pci_register_slot(0x0e, PCI_CARD_NORMAL, 5, 6, 5, 6);
     eisa_init(4);
     uint8_t id[4];
     eisa_make_id(id, "CPQ", 0x0541, 0);
