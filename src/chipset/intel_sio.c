@@ -40,8 +40,8 @@ typedef struct sio_t {
     uint8_t is_sioa;
 
     uint8_t regs[256];
-    /* E15 laboratory configuration space only: do not apply undocumented
-       Compaq register writes to unrelated Intel SIO controls. */
+    /* ProSignia 300 only: the Compaq bridge's own configuration space, kept
+       apart so its registers do not reach the Intel SIO's controls. */
     uint8_t cpq_cfg[256];
     uint8_t cpq_native_cfg;
 
@@ -366,9 +366,8 @@ sio_read(int func, int addr, UNUSED(int len), void *priv)
 }
 
 /* The Compaq E15 ROM writes these registers directly at BDF 0:F.0.
-   The bit meanings not established by ROM evidence remain provisional;
-   this is a config-space/readback model, not a claim of electrical
-   memory forwarding, timing or PCI arbitration fidelity. */
+   What most of the bits do is not known, so they are only stored and
+   read back. */
 static int
 cpq_bridge_fw_reg(int addr)
 {
@@ -405,8 +404,6 @@ sio_pci_write(int func, int addr, int len, uint8_t val, void *priv)
     } else {
         sio_write(func, addr, len, val, priv);
     }
-
-
 }
 
 static void
@@ -483,7 +480,6 @@ sio_reset_hard(void *priv)
         dev->cpq_cfg[0x0b] = 0x06;
         /* Reset values otherwise inferred, not measured on hardware.
            The E15 ROM explicitly initializes the vendor fields. */
-
     }
 
     dev->regs[0x00] = 0x86;

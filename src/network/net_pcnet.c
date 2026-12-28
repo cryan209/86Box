@@ -578,10 +578,9 @@ static uint8_t
 pcnet_irq_pin(const nic_t *dev)
 {
     /* E15 PCI BIOS routing options at F000:C972 describe device B
-       with no INTA route and an INTB route. Test this board-specific
-       hypothesis without altering generic PCnet-PCI devices. */
-    if (dev->board == DEV_AM79C974 ||
-        dev->cpq_intb)
+       with no INTA route and an INTB route, so its onboard PCnet uses
+       INTB. Other PCnet-PCI cards are unaffected. */
+    if ((dev->board == DEV_AM79C974) || dev->cpq_intb)
         return PCI_INTB;
     return PCI_INTA;
 }

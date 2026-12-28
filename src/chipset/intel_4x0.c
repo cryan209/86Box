@@ -463,11 +463,9 @@ i4x0_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
     if (func > 0)
         return;
 
-    /* E15's F000:4922 writes 0x00470047 to PCI 0:0.0:40h,
-       then repeats reads to select board strap bytes. Current donor has
-       no such register. 4Fh is native firmware table entry for 90/60MHz.
-       Only this opt-in lab experiment supplies the first byte; the rest
-       of the board's strap stream remains unknown. */
+    /* ProSignia 300: the E15 ROM (F000:4922) writes 00470047h to register
+       40h, then reads it repeatedly to step through the board strap bytes.
+       See the matching read below. */
     if ((machines[machine].init == machine_at_prosignia300_init) &&
         dev->type == INTEL_430NX && (addr == 0x40 || addr == 0x42)) {
         if (val == 0x47)
@@ -1299,7 +1297,7 @@ i4x0_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
                 break;
             case 0x72: /* SMRAM */
                 if (dev->type == INTEL_430NX && (machines[machine].init == machine_at_prosignia300_init)) {
-                    /* Provisional Compaq B000 aperture fixed selection. */
+                    /* The ProSignia 300 is assumed to fix this window at B0000h. */
                     val = (val & 0xfc) | 3;
                 }
                 if (dev->type <= INTEL_420ZX)
@@ -1853,8 +1851,8 @@ i4x0_read(int func, int addr, UNUSED(int len), void *priv)
         ret = regs[addr];
         /* E15 treats the last row boundary as inclusive: its native
            1000:42D1 size helper increments DRB67 before subtraction.
-           The generic donor stores all boundaries as exclusive.
-           Expose the final inclusive value in this opt-in lab mode. */
+           The 430NX model stores every boundary as exclusive, so give the
+           ROM the inclusive value here. */
         if ((machines[machine].init == machine_at_prosignia300_init) &&
             dev->type == INTEL_430NX && addr == 0x67 && ret)
             ret--;
@@ -1862,9 +1860,8 @@ i4x0_read(int func, int addr, UNUSED(int len), void *priv)
             dev->type == INTEL_430NX && addr == 0x40) {
             if (dev->cpq_strap_cursor == 0)
                 ret = cpq_e15_cpu_strap();
-            /* The original native SCU-generated P revision record
-               contains FF at byte 5 (unknown revision). Test a read-only
-               absent revision strap consistent with that record. */
+            /* Board revision. Compaq's configuration utility records FFh
+               here for an unknown revision; no physical value is known. */
             else if (dev->cpq_strap_cursor == 1)
                 ret = 0xff;
             else if (dev->cpq_strap_cursor >= 2 &&

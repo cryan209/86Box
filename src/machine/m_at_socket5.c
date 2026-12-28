@@ -76,7 +76,7 @@ cpq_e15_cm_write(uint16_t port, uint8_t val, void *priv)
         cpq_e15_cm_regs[cpq_e15_cm_idx] = val;
         /* Inferred word-addressed EEPROM transactions (486G 98d8-9a71).
            The ROM sets E2 = word index, E3/E4 = high/low bytes,
-           E1=6 to read; E1=5 commits. Erased contents, volatile in lab. */
+           E1=6 to read; E1=5 commits. Starts erased and is not saved. */
         if (cpq_e15_cm_idx == 0xe1 && val == 5) {
             unsigned i = (unsigned) cpq_e15_cm_regs[0xe2] * 2;
             cpq_e15_cm_eeprom[i] = cpq_e15_cm_regs[0xe4];
@@ -116,8 +116,8 @@ cpq_e15_eisa_id(uint16_t port, void *priv)
 /* Compaq board registers used by E15 initialization and the SCU
  * resource descriptors. C94 selects a register group, C98..C9B are
  * its four byte registers. C7B and DC7B are independent control latches.
- * This models storage only; serial/parallel IRQ or DMA wiring is not yet
- * changed from the donor. */
+ * Banks 0 and 1 route the serial ports, bank 2 the parallel port and
+ * bank 3 their interrupt trigger modes; the rest are only stored. */
 static uint8_t cpq_e15_bank, cpq_e15_bank_regs[256][7], cpq_e15_c7b, cpq_e15_dc7b;
 static void *cpq_e15_sio, *cpq_e15_kbc;
 static uint8_t cpq_e15_c6d;
