@@ -1814,6 +1814,31 @@ i4x0_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
         ecc_set_active(i4x0_ecc_mode(dev) != 0x00);
 }
 
+/* Processor board ID. The E15 ROM checks it twice: at F000:5894 on a full
+   reset, where an ID not listed at F000:5578 halts it with POST code EDh,
+   and later at 1000:433A against the shorter list at F000:5618, where a
+   miss is only error 180 (unsupported processor card). 47h and 97h are
+   75 MHz, 4Fh and 9Fh 90, 9Dh 120 and 9Ch 150; which of each pair a
+   physical board has is not known. 5Dh is in the first list alone, so it
+   stands in for speeds Compaq has no board for: they start, with error 180
+   and the 120 MHz that ID means to the ROM. */
+static uint8_t
+cpq_e15_cpu_strap(void)
+{
+    switch (cpu_s->rspeed) {
+        case 75000000:
+            return 0x47;
+        case 90000000:
+            return 0x4f;
+        case 120000000:
+            return 0x9d;
+        case 150000000:
+            return 0x9c;
+        default:
+            return 0x5d;
+    }
+}
+
 static uint8_t
 i4x0_read(int func, int addr, UNUSED(int len), void *priv)
 {
@@ -1836,7 +1861,7 @@ i4x0_read(int func, int addr, UNUSED(int len), void *priv)
         if ((machines[machine].init == machine_at_prosignia300_init) &&
             dev->type == INTEL_430NX && addr == 0x40) {
             if (dev->cpq_strap_cursor == 0)
-                ret = 0x4f;
+                ret = cpq_e15_cpu_strap();
             /* The original native SCU-generated P revision record
                contains FF at byte 5 (unknown revision). Test a read-only
                absent revision strap consistent with that record. */

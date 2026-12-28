@@ -16676,13 +16676,13 @@ const machine_t machines[] = {
         .gpio_acpi_handler = NULL,
         .cpu               = {
             .package     = CPU_PKG_SOCKET5_7,
-            .block       = CPU_BLOCK_NONE,
-            .min_bus     = 60000000,
-            .max_bus     = 60000000,
+            .block       = CPU_BLOCK(CPU_Cx6x86),
+            .min_bus     = 50000000,
+            .max_bus     = 66666667,
             .min_voltage = 3520,
             .max_voltage = 3520,
             .min_multi   = 1.5,
-            .max_multi   = 1.5
+            .max_multi   = 3.0
         },
         .bus_flags = MACHINE_PS2_PCI | MACHINE_BUS_EISA,
         .flags     = MACHINE_SCSI | MACHINE_VIDEO | MACHINE_NIC_PRI | MACHINE_APM | MACHINE_UART_DUAL,
