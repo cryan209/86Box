@@ -538,8 +538,9 @@ static void cpq_asr_write(uint16_t port, uint8_t val, void *priv)
 }
 
 /* E15 reads F0 bit7 as the reset/initialization history latch. The
- * ASR path tests it before logging a timeout. Preserve the legacy
- * warm state for other starts while qualifying this board's ASR reset. */
+ * ASR path tests it before logging a timeout. It reads clear after a
+ * full hardware reset (power-on or ASR expiry) until firmware writes the
+ * port. Keyboard and port 92h resets do not reach here, so stay warm. */
 static uint8_t cpq_asr_f0_read(uint16_t port, void *priv)
 {
     (void)port; (void)priv;
@@ -558,7 +559,8 @@ static void cpq_asr_install(void)
     cpq_asr_access = cpq_asr_write_hi = cpq_asr_read_hi = cpq_asr_latched = cpq_asr_running = 0;
     cpq_asr_mode = cpq_asr_bcd = cpq_asr_status = cpq_asr_status_latched = cpq_asr_loaded = cpq_asr_cdc = 0;
     cpq_asr_nmi_cause = 0;
-    cpq_asr_reset_cause = cpq_asr_cold_reset = cpq_asr_reset_pending;
+    cpq_asr_reset_cause = cpq_asr_reset_pending;
+    cpq_asr_cold_reset = 1;
     cpq_asr_reset_pending = 0;
     timer_add(&cpq_asr_timer, cpq_asr_expire, NULL, 0);
     io_sethandler(0xcd8, 1, cpq_asr_read, NULL, NULL, cpq_asr_write, NULL, NULL, NULL);
