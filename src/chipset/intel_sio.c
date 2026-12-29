@@ -40,6 +40,10 @@ typedef struct sio_t {
     uint8_t is_sioa;
 
     uint8_t regs[256];
+    /* ProSignia 300 only: the Compaq bridge's own configuration space, kept
+       apart so its registers do not reach the Intel SIO's controls. */
+    uint8_t cpq_cfg[256];
+    uint8_t cpq_native_cfg;
 
     uint16_t timer_base;
     uint16_t timer_latch;
@@ -361,6 +365,45 @@ sio_read(int func, int addr, UNUSED(int len), void *priv)
     return ret;
 }
 
+/* The Compaq E15 ROM writes these registers directly at BDF 0:F.0.
+   What most of the bits do is not known, so they are only stored and
+   read back. */
+static int
+cpq_bridge_fw_reg(int addr)
+{
+    return (addr >= 0x40 && addr <= 0x42) || (addr >= 0x44 && addr <= 0x55);
+}
+
+static uint8_t
+sio_pci_read(int func, int addr, int len, void *priv)
+{
+    sio_t  *dev = (sio_t *) priv;
+    uint8_t ret = (dev->cpq_native_cfg && !func) ? dev->cpq_cfg[addr] : sio_read(func, addr, len, priv);
+    return ret;
+}
+
+static void
+sio_pci_write(int func, int addr, int len, uint8_t val, void *priv)
+{
+    sio_t *dev = (sio_t *) priv;
+    if (func)
+        return;
+    if (dev->cpq_native_cfg) {
+        /* PCI header and firmware-observed native registers. The reserved
+           bits of vendor registers are intentionally not guessed. */
+        if (addr == 4)
+            dev->cpq_cfg[addr] = val & 0x7f;
+        else if (addr == 5)
+            dev->cpq_cfg[addr] = val & 0x01;
+        else if (addr == 7)
+            dev->cpq_cfg[addr] &= ~(val & 0xf9);
+        else if (cpq_bridge_fw_reg(addr))
+            dev->cpq_cfg[addr] = val;
+    } else {
+        sio_write(func, addr, len, val, priv);
+    }
+}
+
 static void
 sio_config_write(UNUSED(uint16_t addr), UNUSED(uint8_t val), UNUSED(void *priv))
 {
@@ -425,6 +468,17 @@ sio_reset_hard(void *priv)
     sio_t *dev = (sio_t *) priv;
 
     memset(dev->regs, 0, 256);
+    memset(dev->cpq_cfg, 0, sizeof(dev->cpq_cfg));
+    if (dev->cpq_native_cfg) {
+        dev->cpq_cfg[0]    = 0x11;
+        dev->cpq_cfg[1]    = 0x0e;
+        dev->cpq_cfg[2]    = 0x01;
+        dev->cpq_cfg[8]    = 0x07;
+        dev->cpq_cfg[0x0a] = 0x02;
+        dev->cpq_cfg[0x0b] = 0x06;
+        /* Reset values otherwise inferred, not measured on hardware.
+           The E15 ROM explicitly initializes the vendor fields. */
+    }
 
     dev->regs[0x00] = 0x86;
     dev->regs[0x01] = 0x80; /*Intel*/
@@ -556,7 +610,9 @@ sio_init(const device_t *info)
 {
     sio_t *dev = (sio_t *) calloc(1, sizeof(sio_t));
 
-    pci_add_card(PCI_ADD_SOUTHBRIDGE, sio_read, sio_write, dev, &dev->pci_slot);
+    dev->cpq_native_cfg = (machines[machine].init == machine_at_prosignia300_init);
+    pci_add_card(PCI_ADD_SOUTHBRIDGE, dev->cpq_native_cfg ? sio_pci_read : sio_read,
+                 dev->cpq_native_cfg ? sio_pci_write : sio_write, dev, &dev->pci_slot);
 
     dev->id      = info->local;
     dev->is_zb   = (dev->id != 0x00);

@@ -61,6 +61,7 @@ typedef struct i4x0_t {
     uint8_t    pad0;
     uint8_t    drb_row0_empty;
     uint8_t    drb_written[8];
+    uint8_t    cpq_strap_cursor;
     uint8_t    regs[256];
     uint8_t    regs_locked[256];
     uint8_t    mem_state[256];
@@ -401,6 +402,62 @@ i430_dram_timing(const uint8_t *regs)
     cpu_set_dram_burst(rate[(regs[0x58] >> 5) & 0x03]);
 }
 
+/* ProSignia 300 processor board: fixed 16 MiB plus three matched
+ * SIMM pairs (4, 8, 16 or 32 MiB per module). E15's size helper reads
+ * the boundary of each pair and divides the difference by two.
+ * Prefer the largest supported pair first. The offered RAM range
+ * (16..128 MiB in 8-MiB steps) always has a valid population. */
+static void
+cpq_e15_simm_sizes(uint8_t sizes[4])
+{
+    unsigned remaining = (mem_size >= 16384) ? ((mem_size >> 10) - 16) : 0;
+    sizes[0]           = 8;
+    for (unsigned bank = 1; bank < 4; bank++) {
+        unsigned size = 32;
+        while (size >= 4 && (size * 2 > remaining))
+            size >>= 1;
+        if (size < 4)
+            size = 0;
+        sizes[bank] = size;
+        remaining -= size * 2;
+    }
+}
+
+static void
+cpq_e15_write_drbs(uint8_t *regs, uint8_t reg_min, uint8_t reg_max, uint8_t unit)
+{
+    uint8_t  sizes[4];
+    unsigned boundary = 0;
+    cpq_e15_simm_sizes(sizes);
+    for (unsigned row = 0; row <= (unsigned) (reg_max - reg_min); row++) {
+        boundary += sizes[row >> 1] / unit;
+        regs[reg_min + row] = boundary;
+    }
+    memset(&regs[reg_min + 8], 0, 4);
+}
+
+static uint8_t
+cpq_e15_simm_strap(unsigned bank)
+{
+    uint8_t sizes[4];
+    cpq_e15_simm_sizes(sizes);
+    /* E15 1000:4254: 0403, 080F, 1007 and 200B are 60 ns.
+       Empty rows have size zero in the firmware's size helper;
+       the empty socket's electrical pull-up value is not verified. */
+    switch (sizes[bank]) {
+        case 4:
+            return 0x33;
+        case 8:
+            return 0xff;
+        case 16:
+            return 0x77;
+        case 32:
+            return 0xbb;
+        default:
+            return 0xff;
+    }
+}
+
 static void
 i4x0_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
 {
@@ -410,6 +467,15 @@ i4x0_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
 
     if (func > 0)
         return;
+
+    /* ProSignia 300: the E15 ROM (F000:4922) writes 00470047h to register
+       40h, then reads it repeatedly to step through the board strap bytes.
+       See the matching read below. */
+    if ((machines[machine].init == machine_at_prosignia300_init) && dev->type == INTEL_430NX && (addr == 0x40 || addr == 0x42)) {
+        if (val == 0x47)
+            dev->cpq_strap_cursor = 0;
+        return;
+    }
 
     if (func == 0)
         switch (addr) {
@@ -1234,6 +1300,10 @@ i4x0_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
                 }
                 break;
             case 0x72: /* SMRAM */
+                if (dev->type == INTEL_430NX && (machines[machine].init == machine_at_prosignia300_init)) {
+                    /* The ProSignia 300 is assumed to fix this window at B0000h. */
+                    val = (val & 0xfc) | 3;
+                }
                 if (dev->type <= INTEL_420ZX)
                     break;
 
@@ -1746,6 +1816,31 @@ i4x0_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
         ecc_set_active(i4x0_ecc_mode(dev) != 0x00);
 }
 
+/* Processor board ID. The E15 ROM checks it twice: at F000:5894 on a full
+   reset, where an ID not listed at F000:5578 halts it with POST code EDh,
+   and later at 1000:433A against the shorter list at F000:5618, where a
+   miss is only error 180 (unsupported processor card). 47h and 97h are
+   75 MHz, 4Fh and 9Fh 90, 9Dh 120 and 9Ch 150; which of each pair a
+   physical board has is not known. 5Dh is in the first list alone, so it
+   stands in for speeds Compaq has no board for: they start, with error 180
+   and the 120 MHz that ID means to the ROM. */
+static uint8_t
+cpq_e15_cpu_strap(void)
+{
+    switch (cpu_s->rspeed) {
+        case 75000000:
+            return 0x47;
+        case 90000000:
+            return 0x4f;
+        case 120000000:
+            return 0x9d;
+        case 150000000:
+            return 0x9c;
+        default:
+            return 0x5d;
+    }
+}
+
 static uint8_t
 i4x0_read(int func, int addr, UNUSED(int len), void *priv)
 {
@@ -1758,6 +1853,24 @@ i4x0_read(int func, int addr, UNUSED(int len), void *priv)
             i4x0_ecc_no_modules(dev);
 
         ret = regs[addr];
+        /* E15 treats the last row boundary as inclusive: its native
+           1000:42D1 size helper increments DRB67 before subtraction.
+           The 430NX model stores every boundary as exclusive, so give the
+           ROM the inclusive value here. */
+        if ((machines[machine].init == machine_at_prosignia300_init) && dev->type == INTEL_430NX && addr == 0x67 && ret)
+            ret--;
+        if ((machines[machine].init == machine_at_prosignia300_init) && dev->type == INTEL_430NX && addr == 0x40) {
+            if (dev->cpq_strap_cursor == 0)
+                ret = cpq_e15_cpu_strap();
+            /* Board revision. Compaq's configuration utility records FFh
+               here for an unknown revision; no physical value is known. */
+            else if (dev->cpq_strap_cursor == 1)
+                ret = 0xff;
+            else if (dev->cpq_strap_cursor >= 2 && dev->cpq_strap_cursor <= 4)
+                ret = cpq_e15_simm_strap(dev->cpq_strap_cursor - 1);
+            if (dev->cpq_strap_cursor < 255)
+                dev->cpq_strap_cursor++;
+        }
         /* Special behavior for 440FX register 0x93 which is basically TRC in PCI space
            with the addition of bits 3 and 0. */
         if ((func == 0) && (addr == 0x93) && ((dev->type == INTEL_440FX) || (dev->type == INTEL_440LX) || (dev->type == INTEL_440EX)))
@@ -1811,7 +1924,7 @@ i4x0_reset(void *priv)
         i4x0_write(0, 0x72, 1, 0x02, priv);
     } else if (dev->type >= INTEL_430LX) {
         dev->regs[0x72] &= 0xf7; /* Forcibly unlock the SMRAM register. */
-        i4x0_write(0, 0x72, 1, 0x00, priv);
+        i4x0_write(0, 0x72, 1, (dev->type == INTEL_430NX && (machines[machine].init == machine_at_prosignia300_init)) ? 0x03 : 0x00, priv);
     } else {
         dev->regs[0x57] &= 0xef; /* Forcibly unlock the SMRAM register. */
         i4x0_write(0, 0x57, 1, 0x02, priv);
@@ -1938,6 +2051,10 @@ i4x0_init(const device_t *info)
             dev->drb_unit = 1;
             dev->drb_default = 0x02;
             dev->write_drbs = spd_write_drbs_with_ext;
+            if (machines[machine].init == machine_at_prosignia300_init) {
+                regs[0x52]      = 0xaa; /* Documented 256 KiB L2. */
+                dev->write_drbs = cpq_e15_write_drbs;
+            }
             break;
         case INTEL_430FX:
             regs[0x02] = 0x2d;
@@ -2175,7 +2292,7 @@ i4x0_init(const device_t *info)
     if (dev->type >= INTEL_430FX)
         i4x0_write(0, 0x72, 1, 0x02, dev);
     else if (dev->type >= INTEL_430LX)
-        i4x0_write(0, 0x72, 1, 0x00, dev);
+        i4x0_write(0, 0x72, 1, (dev->type == INTEL_430NX && (machines[machine].init == machine_at_prosignia300_init)) ? 0x03 : 0x00, dev);
     else
         i4x0_write(0, 0x57, 1, 0x02, dev);
 

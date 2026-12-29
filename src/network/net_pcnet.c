@@ -51,6 +51,7 @@
 #include <86box/network.h>
 #include <86box/net_pcnet.h>
 #include <86box/scsi_pcscsi.h>
+#include <86box/machine.h>
 #include <86box/plat_fallthrough.h>
 #include <86box/plat_unused.h>
 #include <86box/bswap.h>
@@ -282,6 +283,7 @@ typedef struct {
     uint32_t      base_address;
     int           base_irq;
     int           dma_channel;
+    uint8_t       cpq_intb;
     uint8_t       pci_slot; /* PCI card slot */
     uint8_t       irq_state;
     int           xmit_pos;
@@ -572,12 +574,22 @@ pcnet_log(int lvl, const char *fmt, ...)
 #    define pcnet_log(lvl, fmt, ...)
 #endif
 
+static uint8_t
+pcnet_irq_pin(const nic_t *dev)
+{
+    /* E15 PCI BIOS routing options at F000:C972 describe device B
+       with no INTA route and an INTB route, so its onboard PCnet uses
+       INTB. Other PCnet-PCI cards are unaffected. */
+    if ((dev->board == DEV_AM79C974) || dev->cpq_intb)
+        return PCI_INTB;
+    return PCI_INTA;
+}
+
 static void
 pcnet_do_irq(nic_t *dev, int issue)
 {
     if (dev->is_pci) {
-        /* The Am79C974's Ethernet interrupts on INTB (its SCSI on INTA). */
-        const uint8_t pin = (dev->board == DEV_AM79C974) ? PCI_INTB : PCI_INTA;
+        const uint8_t pin = pcnet_irq_pin(dev);
 
         if (issue)
             pci_set_irq(dev->pci_slot, pin, &dev->irq_state);
@@ -3476,7 +3488,7 @@ pcnet_pci_read(UNUSED(int func), int addr, UNUSED(int len), void *priv)
             return dev->base_irq;
         case 0x3D:
             /* The Am79C974's Ethernet is on INTB (data sheet amendment: 02h). */
-            return (dev->board == DEV_AM79C974) ? PCI_INTB : PCI_INTA;
+            return pcnet_irq_pin(dev);
         /* MIN_GNT/MAX_LAT are BCR22 (PCI Latency, FF06h) on the FAST family; the
            Am79C974 reads 0. */
         case 0x3E:
@@ -3692,6 +3704,7 @@ pcnet_init(const device_t *info)
     dev = calloc(1, sizeof(nic_t));
     dev->name  = info->name;
     dev->board = info->local & 0xff;
+    dev->cpq_intb = (machines[machine].init == machine_at_prosignia300_init) && (info->local & 0x0100) && dev->board == DEV_AM79C970;
 
     dev->is_pci = !!(info->flags & DEVICE_PCI);
     dev->is_vlb = !!(info->flags & DEVICE_VLB);
@@ -4288,6 +4301,20 @@ const device_t pcnet_am79c970_device = {
     .internal_name = "pcnetpci_970",
     .flags         = DEVICE_PCI,
     .local         = DEV_AM79C970,
+    .init          = pcnet_init,
+    .close         = pcnet_close,
+    .reset         = NULL,
+    .available     = NULL,
+    .speed_changed = NULL,
+    .force_redraw  = NULL,
+    .config        = pcnet_pci_config
+};
+
+const device_t pcnet_am79c970_onboard_device = {
+    .name          = "AMD PCnet-PCI (On-Board)",
+    .internal_name = "pcnetpci_970_onboard",
+    .flags         = DEVICE_PCI,
+    .local         = DEV_AM79C970 | 0x0100,
     .init          = pcnet_init,
     .close         = pcnet_close,
     .reset         = NULL,
