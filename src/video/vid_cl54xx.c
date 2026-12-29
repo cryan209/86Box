@@ -6552,7 +6552,9 @@ gd54xx_init(const device_t *info)
             break;
 
         case CIRRUS_ID_CLGD5424:
-            if ((local & 0x200) && (machines[machine].init == machine_at_advantage40xxd_init))
+            if ((local & 0x200) && (machines[machine].init == machine_at_prosignia300_init))
+                romfn = "roms/machines/prosignia300/CPQ053X0.BIN";
+            else if ((local & 0x200) && (machines[machine].init == machine_at_advantage40xxd_init))
                 romfn = "roms/machines/advantage40xxd/AST101.09A";
             else if (local & 0x200)
                 romfn = NULL;
@@ -6685,6 +6687,8 @@ gd54xx_init(const device_t *info)
             else if ((id == CIRRUS_ID_CLGD5426) && (local & 0x200) && (local & 0x1000))
                 vram = 1024;
             else if ((id == CIRRUS_ID_CLGD5420) && (local & 0x200))
+                vram = 512;
+            else if (id == CIRRUS_ID_CLGD5424 && (local & 0x200) && (machines[machine].init == machine_at_prosignia300_init))
                 vram = 512;
             else if (id == CIRRUS_ID_CLGD5401)
                 vram = 256;

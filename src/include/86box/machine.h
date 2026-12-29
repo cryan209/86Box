@@ -1162,6 +1162,9 @@ extern int             machine_at_pci56001_init(const machine_t *);
 /* VLSI SuperCore */
 extern int             machine_at_celebris5xx_init(const machine_t *);
 
+/* m_at_prosignia300.c */
+extern int             machine_at_prosignia300_init(const machine_t *);
+
 /* m_at_socket5.c */
 /* i430NX */
 extern int             machine_at_p54np4_init(const machine_t *);
