@@ -524,9 +524,10 @@ aha1740_run_ecb(aha1740_t *dev, uint32_t addr, uint8_t target)
     sd = &scsi_devices[dev->bus][target];
 
     if (!scsi_device_lun_present(sd, lun)) {
-        /* Nothing there: selection timed out, which the decoder reads as
-           a bad target. */
-        aha1740_status(dev, statusptr, 0x00, 0x18, 0x0a, 0x00, sizeof(sense), senselen, cdb);
+        /* Nothing there: selection timed out. This is 11h, which the card's
+           own BIOS and the drivers take as an empty ID; 0Ah is a target
+           that has not been assigned. */
+        aha1740_status(dev, statusptr, 0x00, 0x18, 0x11, 0x00, sizeof(sense), senselen, cdb);
         aha1740_interrupt(dev, G2INTST_CCBERROR, addr);
         return;
     }
