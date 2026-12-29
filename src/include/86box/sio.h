@@ -57,6 +57,9 @@ extern const device_t pc87310_device;
 #define CT721                0x00800
 
 extern const device_t fdc37c6xx_device;
+extern void fdc37c6xx_uart_route(void *priv, unsigned port, uint16_t addr, uint8_t irq, int enable);
+extern void fdc37c6xx_lpt_route(void *priv, uint16_t addr, uint8_t irq, uint8_t dma, int enable);
+extern void fdc37c6xx_lpt_irq_level(void *priv, uint8_t level);
 
 extern const device_t fdc37c669_device;
 
