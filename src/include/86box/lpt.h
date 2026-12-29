@@ -60,6 +60,7 @@ typedef struct lpt_t {
     uint8_t       char_ack;
     uint8_t       irq;
     uint8_t       irq_state;
+    uint8_t       board_irq_level;
     uint8_t       dma;
     uint8_t       dat;
     uint8_t       ctrl;
@@ -181,6 +182,7 @@ extern void                lpt_set_cnfga_readout(lpt_t *dev, const uint8_t cnfga
 extern void                lpt_set_cnfgb_readout(lpt_t *dev, const uint8_t cnfgb_readout);
 extern void                lpt_port_setup(lpt_t *dev, uint16_t port);
 extern void                lpt_port_irq(lpt_t *dev, uint8_t irq);
+extern void                lpt_set_board_irq_level(lpt_t *dev, uint8_t level);
 extern void                lpt_port_dma(lpt_t *dev, uint8_t dma);
 extern void                lpt1_dma(const uint8_t dma);
 extern void                lpt_port_remove(lpt_t *dev);
