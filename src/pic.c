@@ -377,6 +377,13 @@ pic_update_pending_at(void)
                 pic.irr &= ~(1 << slave->master_irq);
         }
 
+        /* A master that has not been programmed since the reset doesn't
+           hold a timer tick that came in meanwhile: the PIT runs across a
+           soft reset, and the tick would reach the BIOS before it has set
+           the controllers up. */
+        if (pic.icw1 == 0x00)
+            pic.irr &= ~0x01;
+
         pic.int_pending = (find_best_interrupt(&pic) != -1);
         pic_intr_report();
     }
@@ -1241,8 +1248,16 @@ picint_lines(uint16_t num, int level, int set, uint8_t *irq_state, int to_ioapic
     if (!slaves && (pic.slaves[pic2.master_irq] == &pic2))
         slaves = 1;
 
-    if (!slaves)
+    if (!slaves) {
         max = 8;
+
+        /* With one controller, slot pin B4 - IRQ 9 on an AT - is IRQ 2. */
+        if (num & (1 << 9)) {
+            num = (num & ~(1 << 9)) | (1 << 2);
+            if (!level)
+                lines = num;
+        }
+    }
 
     if (!num) {
         pic_log("Attempting to %s null IRQ\n", set ? "raise" : "lower");

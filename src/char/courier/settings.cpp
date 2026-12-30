@@ -20,6 +20,7 @@
 #include <cstring>
 
 #include "factory_settings.hpp"
+#include "modem.hpp"
 
 namespace {
 
@@ -56,8 +57,7 @@ uint8_t sum(const uint8_t *s, size_t size) {
     while (size) total += s[--size];
     return uint8_t(total);
 }
-uint16_t crc(const uint8_t *s, size_t size) {
-    unsigned c = 0xffff;
+uint16_t crc(const uint8_t *s, size_t size, unsigned c = 0xffff) {
     for (size_t i = 0; i < size; ++i) {
         c ^= s[i];
         for (int bit = 0; bit < 8; ++bit) c = c >> 1 ^ (c & 1 ? 0x8408 : 0);
@@ -75,6 +75,69 @@ void seal(uint8_t *r) {
     const uint16_t c = crc(r, CRC);
     r[CRC] = uint8_t(c);
     r[CRC + 1] = uint8_t(c >> 8);
+}
+
+// The I-modem has four such records too, whose CRC starts from another value. See
+// CourierEmu, docs/imodem-config-sector.md.
+constexpr unsigned IMODEM_SEED = 0x169e;
+constexpr size_t LINE_TYPE = 0x1b0; // *W, as a digit
+constexpr size_t DATA_NUMBER = 0x1f1, NUMBER_LENGTH = 21; // *P2
+void imodem_seal(uint8_t *r) {
+    const uint16_t c = crc(r, CRC, IMODEM_SEED);
+    r[CRC] = uint8_t(c);
+    r[CRC + 1] = uint8_t(c >> 8);
+}
+// The one in use, or NULL.
+const uint8_t *imodem_record(const uint8_t *s) {
+    const uint8_t *best = nullptr;
+    for (const uint8_t *r = s; r < s + 4 * RECORD; r += RECORD)
+        if (crc(r, CRC, IMODEM_SEED) == (r[CRC] | r[CRC + 1] << 8) && (!best || number(r) > number(best))) best = r;
+    return best;
+}
+void imodem_factory(uint8_t *s) {
+    using namespace courier_board;
+    std::memset(s, 0xff, COURIER_IMODEM_SETTINGS_SIZE);
+    // What it was sold with, as on the 403 that was read: without these ATI7 leaves
+    // out HST, V.34 and fax. Byte 0 says by clear bits which are given.
+    static constexpr uint8_t sold[] = {0xfa, 0x1f, 0x1e, 0x07, 0x1e, 0x00, 0x00};
+    std::memcpy(s, sold, sizeof sold);
+    // The line's law has been chosen, and is A-law, *W=2A: on mu-law it does not find
+    // out what kind of digital call it answers.
+    s[0x2e] = 1;
+    s[0x2f] = 0xfe;
+    // The line: National ISDN-1, *W=2, one modem, *M=0, en bloc, *O=0, and any TEI,
+    // *T1=0 and *T2=0. The SPIDs and numbers between are empty. That one of the
+    // switch types makes and takes calls without them.
+    s[LINE_TYPE] = '2';
+    s[0x1b1] = '0';
+    std::memset(s + 0x1b2, 0, 0x206 - 0x1b2);
+    std::memset(s + 0x206, '0', 5);
+    static constexpr uint8_t versions[] = {7, 0, 8, 0};
+    std::memcpy(s + 0x20b, versions, sizeof versions);
+    std::memcpy(s + 0x24d, FACTORY_PROFILE_IMODEM, sizeof FACTORY_PROFILE_IMODEM);
+    s[0x25e] = 0x06; // &C1&D2, which this one stores: the others start so
+    static constexpr uint8_t number[] = {1, 0, 1, 0};
+    std::memcpy(s + NUMBER, number, sizeof number);
+    imodem_seal(s);
+}
+// Its country is the third byte, given if bit 1 of the first is clear.
+int imodem_get(const uint8_t *s, const char *name) {
+    const uint8_t *r = imodem_record(s);
+    if (r && !std::strcmp(name, "COUNTRY")) return r[0] & 2 ? 0 : r[2];
+    if (r && !std::strcmp(name, "*W") && r[LINE_TYPE] >= '0' && r[LINE_TYPE] <= '6') return r[LINE_TYPE] - '0';
+    return -1;
+}
+int imodem_set(uint8_t *s, const char *name, int value) {
+    const uint8_t *used = imodem_record(s);
+    if (!used || value < 0) return -1;
+    uint8_t *r = s + (used - s);
+    if (!std::strcmp(name, "COUNTRY") && value <= 0xff) {
+        r[0] &= uint8_t(~0x02);
+        r[2] = uint8_t(value);
+    } else if (!std::strcmp(name, "*W") && value <= 6) r[LINE_TYPE] = uint8_t('0' + value);
+    else return -1;
+    imodem_seal(r);
+    return 0;
 }
 
 // The profile of either model, from its first byte.
@@ -158,13 +221,31 @@ constexpr int PHONE = 24;
 
 } // namespace
 
+std::string courier_board::imodem_number(const uint8_t *settings) {
+    std::string digits;
+    if (const uint8_t *r = imodem_record(settings))
+        for (const uint8_t *c = r + DATA_NUMBER; c < r + DATA_NUMBER + NUMBER_LENGTH && *c >= '0' && *c <= '9'; ++c) digits += char(*c);
+    return digits;
+}
+
 extern "C" {
 
-size_t courier_settings_size(int model) { return model == COURIER_MODEL_V92 ? COURIER_V92_SETTINGS_SIZE : COURIER_SETTINGS_SIZE; }
+size_t courier_settings_size(int model) {
+    if (model == COURIER_MODEL_IMODEM) return COURIER_IMODEM_SETTINGS_SIZE;
+    if (model == COURIER_MODEL_MEGAHERTZ || model == COURIER_MODEL_XJ1560) return COURIER_MEGAHERTZ_SETTINGS_SIZE;
+    if (model == COURIER_MODEL_HST) return COURIER_HST_SETTINGS_SIZE;
+    return model == COURIER_MODEL_V92 ? COURIER_V92_SETTINGS_SIZE : COURIER_SETTINGS_SIZE;
+}
 
 void courier_settings_factory(uint8_t *s, size_t size) {
     using namespace courier_board;
     if (size == COURIER_SETTINGS_SIZE) std::memcpy(s, FACTORY_SETTINGS, size);
+    if (size == COURIER_IMODEM_SETTINGS_SIZE) imodem_factory(s);
+    if (size == COURIER_HST_SETTINGS_SIZE) std::memset(s, 0xff, size); // the modem makes its own of an empty one
+    if (size == COURIER_MEGAHERTZ_SETTINGS_SIZE) { // as their firmware files have them
+        std::memset(s, 0xff, size);
+        std::memset(s, 0, 0x200);
+    }
     if (size != COURIER_V92_SETTINGS_SIZE) return;
     std::memset(s, 0xff, size);
     std::memset(s, 0, SUM);
@@ -184,11 +265,14 @@ void courier_settings_factory(uint8_t *s, size_t size) {
     seal(s);
 }
 int courier_settings_valid(const uint8_t *s, size_t size) {
+    if (size == COURIER_IMODEM_SETTINGS_SIZE) return imodem_record(s) != nullptr;
+    if (size == COURIER_MEGAHERTZ_SETTINGS_SIZE) return 0; // not known how to tell
     const Profile p = profile(s, size);
     return p.at && (size != COURIER_SETTINGS_SIZE || s[511] == sum(s, 510));
 }
 
 int courier_settings_get(const uint8_t *s, size_t size, const char *name) {
+    if (size == COURIER_IMODEM_SETTINGS_SIZE) return imodem_get(s, name);
     const Profile p = profile(s, size);
     if (!p.at) return -1;
     if (!std::strcmp(name, "FEATURES")) return features(s, size, p);
@@ -198,6 +282,7 @@ int courier_settings_get(const uint8_t *s, size_t size, const char *name) {
     return find(name, f) ? p.at[f.at] >> f.shift & f.mask : -1;
 }
 int courier_settings_set(uint8_t *s, size_t size, const char *name, int value) {
+    if (size == COURIER_IMODEM_SETTINGS_SIZE) return imodem_set(s, name, value);
     const Profile p = profile(s, size);
     if (!p.at) return -1;
     if (!std::strcmp(name, "FEATURES")) {

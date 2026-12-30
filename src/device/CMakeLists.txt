@@ -102,6 +102,7 @@ add_library(dev OBJECT
     pc98_rtc.c
     pc98_sdip.c
     pc98_timer.c
+    pcf8573.c
     pci_bridge.c
     postcard.c
     phoenix_486_jumper.c
@@ -144,6 +145,7 @@ add_library(dev OBJECT
     ../pcmcia/pccard_mfc.c
     ../pcmcia/scsi_apa1460.c
     ../pcmcia/pccard_cf.c
+    ../pcmcia/pccard_megahertz.c
 )
 
 add_subdirectory(modem)

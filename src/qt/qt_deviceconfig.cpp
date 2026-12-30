@@ -77,6 +77,8 @@ extern "C" {
 #include "qt_preferences.hpp"
 #include "qt_settingsnetwork.hpp"
 #include "qt_settingsstoragecontrollers.hpp"
+#include "../char/courier/courieremulib.h"
+
 #ifdef Q_OS_WINDOWS
 #    define WIN32_LEAN_AND_MEAN
 #    include <windows.h>
@@ -427,15 +429,7 @@ DeviceConfig::ProcessConfig(void *dc, const void *c, const bool is_dep)
             case CONFIG_HEX16:
             case CONFIG_HEX20:
                 {
-                    QComboBox *cbox;
-                    if (device_context->dev == &pc98_wab_device && !strcmp(config->name, "model")) {
-                        cbox = new ElidingComboBox();
-                        cbox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
-                        cbox->setMinimumContentsLength(20);
-                        cbox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
-                    } else {
-                        cbox = new QComboBox();
-                    }
+                    auto *cbox = new QComboBox();
                     cbox->setObjectName(config->name);
                     cbox->setMaxVisibleItems(30);
                     auto *model        = cbox->model();
@@ -578,6 +572,20 @@ DeviceConfig::ProcessConfig(void *dc, const void *c, const bool is_dep)
                 }
             case CONFIG_STRING:
                 {
+                    if (device_context->dev == &pc98_wab_device && !strcmp(config->name, "model")) {
+                        auto *cbox = new ElidingComboBox();
+                        cbox->setObjectName(config->name);
+                        cbox->setMaxVisibleItems(30);
+                        cbox->setSizeAdjustPolicy(QComboBox::AdjustToMinimumContentsLengthWithIcon);
+                        cbox->setMinimumContentsLength(20);
+                        cbox->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+                        for (const auto *model = pc98_wab_models; model->device; ++model)
+                            cbox->addItem(tr(model->description), QString::fromUtf8(model->device->internal_name));
+                        const auto *current = pc98_wab_get_model(selected.toUtf8().constData());
+                        cbox->setCurrentIndex(cbox->findData(QString::fromUtf8(current->device->internal_name)));
+                        formLayout->addRow(tr(config->description).append(colon), cbox);
+                        break;
+                    }
                     const auto lineEdit = new QLineEdit;
                     lineEdit->setObjectName(config->name);
                     lineEdit->setCursor(Qt::IBeamCursor);
@@ -732,18 +740,18 @@ DeviceConfig::ConfigureDevice(const _device_ *device, int instance, Settings *se
     /* The modem's own settings are not in the configuration but in its
        EEPROM, which is only written if this dialog is accepted. */
     const bool is_courier = (device == &courier_isa_device) || (device == &char_courier_com_device);
-    QByteArray courier_images[2]; /* the V.92 model's is the second */
+    QMap<int, QByteArray> courier_images; /* by model; there is one for all with an EEPROM */
     if (is_courier) {
         auto *button = new QPushButton(tr("Modem settings…"));
         button->setObjectName(QStringLiteral("courier_settings"));
-        connect(button, &QPushButton::clicked, &dc, [&dc, &courier_images, device, instance] {
-            const auto *model = dc.findChild<QComboBox *>("courier_model");
-            const bool  v92   = !strcmp(courier_models[model->currentData().toInt()].prefix, COURIER_V92);
-            auto       &image = courier_images[v92];
-            const auto  version = dc.findChild<QComboBox *>("firmware")->currentData().toString().toUtf8();
+        connect(button, &QPushButton::clicked, &dc, [&dc, &courier_images, config, instance] {
+            const auto &version = config->bios[dc.findChild<QComboBox *>("firmware")->currentData().toInt()];
+            const auto  starts  = [&version](const char *prefix) { return !strncmp(version.internal_name, prefix, strlen(prefix)); };
+            const int   model   = starts(COURIER_IMODEM) ? COURIER_MODEL_IMODEM : (starts(COURIER_V92) ? COURIER_MODEL_V92 : COURIER_MODEL_20MHZ);
+            auto       &image   = courier_images[model];
 
-            CourierSettings editor(image.isEmpty() ? CourierSettings::load(instance, v92) : image,
-                                   CourierSettings::loadFirmware(instance, v92, device_get_bios_file(device, version.constData(), 0)), &dc);
+            CourierSettings editor(image.isEmpty() ? CourierSettings::load(instance, model) : image,
+                                   CourierSettings::loadFirmware(instance, version.files[0], model), &dc);
             if (editor.exec() == QDialog::Accepted)
                 image = editor.image();
         });
@@ -790,16 +798,33 @@ DeviceConfig::ConfigureDevice(const _device_ *device, int instance, Settings *se
             model->setCurrentIndex(model->findData(model_of(config->bios[chosen.toInt()].internal_name)));
             list_versions(chosen);
             connect(model, QOverload<int>::of(&QComboBox::currentIndexChanged), &dc, [list_versions] { list_versions({}); });
+            /* These options mean nothing to the I-modem. */
+            const auto enable_options = [&dc, model] {
+                const bool analog = strcmp(courier_models[model->currentData().toInt()].prefix, COURIER_IMODEM) != 0;
+
+                for (const char *name : { "direct", "caller_id", "sw_dtr", "sw_noanswer", "sw_noecho", "sw_numeric",
+                                          "sw_quiet", "sw_quietanswer", "sw_escape", "sw_carrier" })
+                    if (auto *widget = dc.findChild<QWidget *>(name))
+                        widget->setEnabled(analog);
+            };
+            connect(model, QOverload<int>::of(&QComboBox::currentIndexChanged), &dc, enable_options);
+            enable_options();
         }
         dc.ui->formLayout->insertRow(0, tr("Model").append(Preferences::labelColon()), model);
+    }
 
+    if (is_courier || (device == &char_courier_hst_com_device) || (device == &xj5560_device) || (device == &xj1560_device)
+        || (device == &ibm56k_device)) {
         /* Which of the options count depends on the line. */
         auto      *line   = dc.findChild<QComboBox *>("line"); /* The rule above the buttons has this name too. */
         const auto update = [&dc, line] {
             const int kind = line->currentData().toInt();
-            for (const auto &option : { std::make_pair("other_hosts", kind != COURIER_LINE_NONE),
-                                        std::make_pair("internet_number", kind == COURIER_LINE_OUTSIDE),
-                                        std::make_pair("sip_server", kind == COURIER_LINE_SIP) })
+            const std::pair<const char *, bool> options[] = {
+                { "other_hosts",     kind != COURIER_LINE_NONE    },
+                { "internet_number", kind == COURIER_LINE_OUTSIDE },
+                { "sip_server",      kind == COURIER_LINE_SIP     }
+            };
+            for (const auto &option : options)
                 if (auto *widget = dc.findChild<QWidget *>(option.first))
                     widget->parentWidget()->setEnabled(option.second);
         };
@@ -862,9 +887,10 @@ DeviceConfig::ConfigureDevice(const _device_ *device, int instance, Settings *se
             dc.setFixedWidth(qMin(640, util::screenOfWidget(&dc)->availableGeometry().width()));
             auto *model = dc.findChild<QComboBox *>("model");
             if (!pc98_wab_supports_a2(settings ? settings->currentMachine() : machine)) {
-                if (model->currentData().toInt() == PC98_WAB_A2)
-                    model->setCurrentIndex(model->findData(PC98_WAB_B3));
-                model->removeItem(model->findData(PC98_WAB_A2));
+                const int a2 = model->findData(QString::fromUtf8(pc9821a_e11_device.internal_name));
+                if (model->currentIndex() == a2)
+                    model->setCurrentIndex(model->findData(QString::fromUtf8(pc98_wab_b3_device.internal_name)));
+                model->removeItem(a2);
             }
             auto *window = dc.findChild<QComboBox *>("vram_addr");
             auto *label = dc.ui->formLayout->labelForField(window);
@@ -887,9 +913,9 @@ DeviceConfig::ConfigureDevice(const _device_ *device, int instance, Settings *se
                     field_label->setVisible(visible);
             };
             const auto updateWindow = [&dc, model, window, label, mbo_d, mbo_d_label, sro_f, sro_f_label, setRowVisible] {
-                const int cur = model->currentData().toInt();
-                const bool is_b3 = cur == PC98_WAB_B3;
-                const bool is_wsn_v = (cur == PC98_WAB_MELCO_WSN_V2) || (cur == PC98_WAB_MELCO_WSN_V4);
+                const auto cur = model->currentData().toString();
+                const bool is_b3 = cur == pc98_wab_b3_device.internal_name;
+                const bool is_wsn_v = (cur == pc98_melco_wsn_v2_device.internal_name) || (cur == pc98_melco_wsn_v4_device.internal_name);
                 setRowVisible(window, label, is_b3);
                 setRowVisible(mbo_d, mbo_d_label, is_wsn_v);
                 setRowVisible(sro_f, sro_f_label, is_wsn_v);
@@ -908,9 +934,9 @@ DeviceConfig::ConfigureDevice(const _device_ *device, int instance, Settings *se
         if (config == NULL)
             return 0;
 
-        for (const bool v92 : { false, true }) {
-            const auto &image = courier_images[v92];
-            if (image.isEmpty() || (image == CourierSettings::load(instance, v92)))
+        for (auto it = courier_images.cbegin(); it != courier_images.cend(); ++it) {
+            const auto &image = it.value();
+            if (image.isEmpty() || (image == CourierSettings::load(instance, it.key())))
                 continue;
             if (!CourierSettings::save(instance, image))
                 QMessageBox::critical(settings, tr("Modem settings"), tr("The file could not be written."));
@@ -1000,9 +1026,10 @@ DeviceConfig::ConfigureDevice(const _device_ *device, int instance, Settings *se
                     }
                 case CONFIG_STRING:
                     {
-                        auto *lineEdit = dc.findChild<QLineEdit *>(config->name);
-                        if (strcmp(selected.toUtf8(), lineEdit->text().toUtf8())) {
-                            config_set_string(device_context.name, const_cast<char *>(config->name), lineEdit->text().toUtf8());
+                        const auto *cbox = dc.findChild<QComboBox *>(config->name);
+                        const auto text = cbox ? cbox->currentData().toString() : dc.findChild<QLineEdit *>(config->name)->text();
+                        if (selected != text) {
+                            config_set_string(device_context.name, config->name, text.toUtf8().constData());
                             has_changed |= 1;
                         }
                         break;

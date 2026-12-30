@@ -65,26 +65,33 @@ bytes(const QByteArray &image)
 }
 
 static QByteArray
-factorySettings(qsizetype size)
+factorySettings(int size)
 {
     QByteArray image(size, 0);
     courier_settings_factory(bytes(image), image.size());
     return image;
 }
 
-static QString
-fileName(int port, bool v92)
+/* What tells the files of a model with settings of its own from the others'. */
+static const char *
+suffix(int model)
 {
-    char name[32];
-    COURIER_NVR_NAME(name, port, v92);
+    return (model == COURIER_MODEL_IMODEM) ? "_imodem" : ((model == COURIER_MODEL_V92) ? "_v92" : "");
+}
+
+static QString
+fileName(int port, int model)
+{
+    char name[40];
+    COURIER_NVR_NAME(name, port, suffix(model));
     return QString::fromUtf8(nvr_path(name));
 }
 
 QByteArray
-CourierSettings::load(int port, bool v92)
+CourierSettings::load(int port, int model)
 {
-    const int size = static_cast<int>(courier_settings_size(v92 ? COURIER_MODEL_V92 : COURIER_MODEL_20MHZ));
-    QFile     file(fileName(port, v92));
+    const int size = static_cast<int>(courier_settings_size(model));
+    QFile     file(fileName(port, model));
 
     if (file.open(QIODevice::ReadOnly)) {
         const QByteArray image = file.readAll();
@@ -97,18 +104,20 @@ CourierSettings::load(int port, bool v92)
 bool
 CourierSettings::save(int port, const QByteArray &image)
 {
-    QSaveFile file(fileName(port, image.size() == COURIER_V92_SETTINGS_SIZE));
+    const int model = (image.size() == COURIER_IMODEM_SETTINGS_SIZE) ? COURIER_MODEL_IMODEM :
+                      ((image.size() == COURIER_V92_SETTINGS_SIZE) ? COURIER_MODEL_V92 : COURIER_MODEL_20MHZ);
+    QSaveFile file(fileName(port, model));
 
     return file.open(QIODevice::WriteOnly) && (file.write(image) == image.size()) && file.commit();
 }
 
 QByteArray
-CourierSettings::loadFirmware(int port, bool v92, const char *file)
+CourierSettings::loadFirmware(int port, const char *file, int model)
 {
-    QByteArray rom(COURIER_V92_ROM_SIZE, 0);
-    char       name[32];
+    QByteArray rom(COURIER_V92_ROM_SIZE, 0); /* the largest */
+    char       name[40];
 
-    COURIER_NVR_NAME(name, port, v92);
+    COURIER_NVR_NAME(name, port, suffix(model));
     rom.resize((file != nullptr) ? static_cast<int>(courier_board_firmware(file, name, bytes(rom), rom.size())) : 0);
     return rom;
 }
@@ -241,7 +250,7 @@ CourierSettings::connectionPage()
     if (settings.size() == COURIER_V92_SETTINGS_SIZE)
         addFlag(form, tr("V.92, which needs V.90"), "S58", 64, true);
     addFlag(form, tr("V.90"), "S58", 32, true);
-    if (settings.size() == COURIER_SETTINGS_SIZE) /* The V.92 model has none. */
+    if (settings.size() != COURIER_V92_SETTINGS_SIZE) /* That model has none. */
         addFlag(form, tr("x2"), "S58", 1, true);
     addFlag(form, tr("V.34"), "S56", 64, true);
     addFlag(form, tr("V.34 above 28800 bps"), "S56", 32, true);
@@ -279,10 +288,29 @@ CourierSettings::addCountry(QFormLayout *form)
     });
     fields.append([this, box] { box->setCurrentIndex(box->findData(get("COUNTRY"))); });
 
+    if (settings.size() == COURIER_IMODEM_SETTINGS_SIZE)
+        return;
     auto *about = new QLabel(tr("The telephone line sounds and rings as in this country too. S registers for dialling change with it, and AT&F1 loads the rest of its settings."));
     about->setTextFormat(Qt::PlainText);
     about->setWordWrap(true);
     form->addRow(about);
+}
+
+QWidget *
+CourierSettings::isdnPage()
+{
+    auto *page = new QWidget;
+    auto *form = new QFormLayout(page);
+
+    addChoice(form, tr("Line type"), "*W", { { "AT&T 5ESS", 0 }, { "Northern Telecom DMS-100", 1 }, { "US National ISDN-1", 2 }, { "US National ISDN-2", 3 }, { "ETSI NET3", 4 }, { tr("Germany 1TR6"), 5 }, { tr("France VNx"), 6 } });
+    addCountry(form);
+
+    auto *about = new QLabel(tr("On a European line, ETSI NET3, 1TR6 or VNx, the modem only makes calls if its country is not US/Canada, and rings for calls from modems only after ATS67=8, as they go to its telephone socket. On a National ISDN-2 line it only makes calls after AT*S1= with any number, and on a 5ESS after AT*S1=, AT*S2=, AT*P1= and AT*P2=, then AT&W and a hard reset. The rest is set by commands."));
+    about->setTextFormat(Qt::PlainText);
+    about->setWordWrap(true);
+    form->addRow(about);
+
+    return page;
 }
 
 QWidget *
@@ -499,12 +527,16 @@ CourierSettings::CourierSettings(const QByteArray &image, const QByteArray &rom,
 
     auto *tabs = new QTabWidget;
     tabs->setUsesScrollButtons(false); /* The window is as wide as they are. */
-    tabs->addTab(callsPage(), tr("Calls"));
-    tabs->addTab(connectionPage(), tr("Connection"));
-    tabs->addTab(featuresPage(), tr("Features"));
-    tabs->addTab(serialPage(), tr("Computer"));
-    tabs->addTab(phonesPage(), tr("Numbers"));
-    tabs->addTab(registersPage(), tr("Registers"));
+    if (settings.size() == COURIER_IMODEM_SETTINGS_SIZE) {
+        tabs->addTab(isdnPage(), tr("ISDN line"));
+    } else {
+        tabs->addTab(callsPage(), tr("Calls"));
+        tabs->addTab(connectionPage(), tr("Connection"));
+        tabs->addTab(featuresPage(), tr("Features"));
+        tabs->addTab(serialPage(), tr("Computer"));
+        tabs->addTab(phonesPage(), tr("Numbers"));
+        tabs->addTab(registersPage(), tr("Registers"));
+    }
     layout->addWidget(tabs);
 
     auto *buttons = new QDialogButtonBox(QDialogButtonBox::Ok | QDialogButtonBox::Cancel | QDialogButtonBox::RestoreDefaults);

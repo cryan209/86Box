@@ -277,6 +277,9 @@ public:
     void set_shared_window(uint16_t first, uint16_t last);
     MemoryMap memory_map() const;
     void set_io_callbacks(IoRead read, IoWrite write);
+    // Flash where the program is: its writes, from `first` up, are the board's to
+    // act on, and change nothing here.
+    void set_program_write_callback(uint16_t first, IoWrite write);
     void set_io(uint16_t port, uint16_t value);
     void queue_io_rx(uint16_t port, const uint16_t *words, std::size_t count);
     void configure_host_mailbox(bool enabled) { m_host_mailbox = enabled; }
@@ -311,6 +314,11 @@ public:
     uint64_t g711_rx_underruns() const { return m_g711_rx_underruns; }
     std::size_t g711_rx_pending() const { return m_g711_rx.size(); }
     const std::vector<uint8_t> &g711_tx() const { return m_g711_tx; }
+    // For a caller that has taken the first of them, as they are otherwise kept for ever.
+    void drop_g711_tx(std::size_t count)
+    {
+        m_g711_tx.erase(m_g711_tx.begin(), m_g711_tx.begin() + std::ptrdiff_t(std::min(count, m_g711_tx.size())));
+    }
     // The boot table the ASIC clocks into the same serial port before the
     // codec matters. It is not audio and must not be consumed by a frame sync,
     // so the ROM loader's DRR polls drain it ahead of the sample stream.
@@ -552,7 +560,8 @@ private:
     uint16_t m_shared_first = C5X_SHARED_FIRST, m_shared_last = C5X_SHARED_LAST;
     mutable MemoryMap m_map{};
     IoRead m_io_read;
-    IoWrite m_io_write;
+    IoWrite m_io_write, m_program_write;
+    uint16_t m_program_write_first = 0;
     uint16_t m_io_rx_port = 0xffff;
     std::deque<uint16_t> m_io_rx;
     std::deque<IoEvent> m_io_events;

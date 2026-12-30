@@ -72,6 +72,7 @@ extern int          is_dynarec_active(void);
 #include "qt_pccard_menu.hpp"
 
 #include <array>
+#include <vector>
 
 extern MainWindow *main_window;
 
@@ -344,25 +345,36 @@ PixmapSetEmptyActive::load(const QIcon &icon)
 }
 }
 
-/* A board LED: a lit or dark green lamp. */
+/* A board LED: a lit or dark lamp in the machine's colour. */
 static QPixmap
-boardLedPixmap(bool on)
+boardLedPixmap(bool on, uint32_t color)
 {
-    QPixmap  pixmap(pixmap_size);
-    QPainter painter;
+    QPixmap      pixmap(pixmap_size);
+    QPainter     painter;
+    const QColor lit(static_cast<int>((color >> 16) & 0xff),
+                     static_cast<int>((color >> 8) & 0xff),
+                     static_cast<int>(color & 0xff));
+    const QColor dark = lit.darker(300);
 
     pixmap.fill(Qt::transparent);
     painter.begin(&pixmap);
+    painter.setBrush(on ? lit : dark);
     painter.setRenderHint(QPainter::Antialiasing);
     painter.setPen(QPen(QColor(0x20, 0x20, 0x20), 1));
-    painter.setBrush(on ? QColor(0x40, 0xe0, 0x40) : QColor(0x20, 0x48, 0x20));
     painter.drawEllipse(QRectF(3.5, 3.5, pixmap_size.width() - 7, pixmap_size.height() - 7));
     painter.end();
 
     return pixmap;
 }
 
-static const char *const courierLampNames[COURIER_LAMP_MAX] = { "AA", "CD", "OH", "RD", "SD", "TR", "MR", "RS", "CS", "SYN", "ARQ" };
+static const char *const courierLampNames[COURIER_LAMP_MAX] = { "AA", "CD", "OH", "RD", "SD", "TR", "MR", "RS", "CS", "SYN", "ARQ", "NS", "B1", "B2", "HS" };
+
+/* What is on each panel, left to right. The I-modem has a SYN too, but which of
+   its outputs that is, is not known. */
+static const std::vector<int> courierPanel     = { COURIER_LAMP_HS, COURIER_LAMP_AA, COURIER_LAMP_CD, COURIER_LAMP_OH, COURIER_LAMP_RD, COURIER_LAMP_SD,
+                                                   COURIER_LAMP_TR, COURIER_LAMP_MR, COURIER_LAMP_RS, COURIER_LAMP_CS, COURIER_LAMP_SYN, COURIER_LAMP_ARQ };
+static const std::vector<int> courierIsdnPanel = { COURIER_LAMP_B1, COURIER_LAMP_B2, COURIER_LAMP_AA, COURIER_LAMP_CD, COURIER_LAMP_NS, COURIER_LAMP_RD,
+                                                   COURIER_LAMP_SD, COURIER_LAMP_TR, COURIER_LAMP_MR, COURIER_LAMP_RS, COURIER_LAMP_CS, COURIER_LAMP_ARQ };
 
 /* The front panel of a Courier modem: a row of red lamps over their names.
    They are drawn at the screen's own resolution, or the names would be too
@@ -373,9 +385,10 @@ courierLampsPixmap(int lamps, qreal scale, const QColor &text)
     constexpr int narrow = 14;
     constexpr int wide   = 21; /* three letters */
     const auto    width  = [](int i) { return (strlen(courierLampNames[i]) > 2) ? wide : narrow; };
+    const auto   &panel  = (lamps & COURIER_LAMPS_ISDN) ? courierIsdnPanel : courierPanel;
     int           total  = 0;
 
-    for (int i = 0; i < COURIER_LAMP_MAX; i++)
+    for (int i : panel)
         total += width(i);
 
     QPixmap pixmap(QSize(total, pixmap_size.height()) * scale);
@@ -388,7 +401,7 @@ courierLampsPixmap(int lamps, qreal scale, const QColor &text)
     painter.setFont(font);
 
     int x = 0;
-    for (int i = 0; i < COURIER_LAMP_MAX; i++) {
+    for (int i : panel) {
         const int  w  = width(i);
         const bool on = lamps & (1 << i);
 
@@ -402,15 +415,12 @@ courierLampsPixmap(int lamps, qreal scale, const QColor &text)
 }
 
 struct MachineStatus::States {
-    Pixmaps pixmaps;
-    QPixmap board_led_on;
-    QPixmap board_led_off;
+    Pixmaps                            pixmaps;
+    std::array<QPixmap, BOARD_LED_MAX> board_led_on;
+    std::array<QPixmap, BOARD_LED_MAX> board_led_off;
 
     States(QObject *parent)
     {
-        board_led_on  = boardLedPixmap(true);
-        board_led_off = boardLedPixmap(false);
-
         pixmaps.cartridge.load(QIcon(":/settings/qt/icons/cartridge.ico"));
         pixmaps.cassette.load(QIcon(":/settings/qt/icons/cassette.ico"));
         pixmaps.floppy_disabled.normal                  = QIcon(":/settings/qt/icons/floppy_disabled.ico").pixmap(pixmap_size);
@@ -965,7 +975,7 @@ MachineStatus::refreshIcons()
     for (size_t i = 0; i < BOARD_LED_MAX; i++) {
         if (d->board_leds[i] && (d->board_led_shown[i] != board_led_get(i))) {
             d->board_led_shown[i] = board_led_get(i);
-            d->board_leds[i]->setPixmap(d->board_led_shown[i] ? d->board_led_on : d->board_led_off);
+            d->board_leds[i]->setPixmap(d->board_led_shown[i] ? d->board_led_on[i] : d->board_led_off[i]);
         }
     }
 
@@ -1491,9 +1501,12 @@ MachineStatus::refresh(QStatusBar *sbar)
     }
 
     for (int i = 0; i < board_led_count(); i++) {
+        const uint32_t color  = board_led_get_color(i);
+        d->board_led_on[i]    = boardLedPixmap(true, color);
+        d->board_led_off[i]   = boardLedPixmap(false, color);
         d->board_leds[i]      = std::make_unique<QLabel>();
         d->board_led_shown[i] = board_led_get(i);
-        d->board_leds[i]->setPixmap(d->board_led_shown[i] ? d->board_led_on : d->board_led_off);
+        d->board_leds[i]->setPixmap(d->board_led_shown[i] ? d->board_led_on[i] : d->board_led_off[i]);
         d->board_leds[i]->setToolTip((board_led_count() > 1) ? tr("Board LED %1").arg(i + 1) : tr("Board LED"));
         sbar->addWidget(d->board_leds[i].get());
     }

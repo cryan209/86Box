@@ -38,6 +38,7 @@ extern "C" {
 #include <QTabWidget>
 #include <QVBoxLayout>
 
+#include "qt_settings_completer.hpp"
 #include "qt_settingspcmcia.hpp"
 #include "qt_netlinkoptions.hpp"
 #include "qt_deviceconfig.hpp"
@@ -64,6 +65,7 @@ SettingsPcmcia::SettingsPcmcia(QWidget *parent)
     controller->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
     controller->setToolTip(tr("Intel 82365SL-compatible PC Card controllers, "
                               "as found in laptops and on PC Card adapter cards."));
+    scController = new SettingsCompleter(controller, nullptr);
     updateInternalItem(::machine);
     controller->setCurrentIndex(qMax(0, controller->findData(pcmcia_controller_type)));
     ctlRow->addWidget(ctlLabel);
@@ -91,11 +93,20 @@ SettingsPcmcia::SettingsPcmcia(QWidget *parent)
         k.card      = new QComboBox;
         k.configure = new QPushButton(tr("Configure"));
         k.card->setSizePolicy(QSizePolicy::Expanding, QSizePolicy::Fixed);
+        scSockets[s] = new SettingsCompleter(k.card, nullptr);
         row->addWidget(new QLabel(tr("Card:")));
         row->addWidget(k.card);
         row->addWidget(k.configure);
         tab->addLayout(row);
 
+        for (const auto &card : Models::Devices(pcmcia_card_get_device, pcmcia_card_get_internal_name, nullptr, 0)) {
+            /* A CompactFlash card is inserted with its image from the status bar. */
+            if (pcmcia_card_is_cf(card.id) && (card.id != pcmcia_card_type[s]))
+                continue;
+            k.card->addItem(card.name, card.id);
+            scSockets[s]->addDevice(card.dev, card.name);
+        }
+        k.card->setCurrentIndex(k.card->findData(pcmcia_card_type[s]));
         k.wanted = pcmcia_card_type[s]; /* listed by updateCards() */
 
         /* A network card links as an adapter of the Network settings does:
@@ -116,6 +127,17 @@ SettingsPcmcia::SettingsPcmcia(QWidget *parent)
     }
 
     onCurrentMachineChanged(::machine);
+}
+
+SettingsPcmcia::~SettingsPcmcia()
+{
+    /* The choice no longer applies once the dialog closes; the saved settings
+       decide again. */
+    pcmcia_usb_card_pending = -1;
+
+    delete scController;
+    for (uint8_t i = 0; i < PCMCIA_SOCKETS; ++i)
+        delete scSockets[i];
 }
 
 void
@@ -145,6 +167,7 @@ SettingsPcmcia::updateInternalItem(int m)
     const auto          *internal = (m >= 0) ? machine_get_pcmcia_device(m) : nullptr;
 
     controller->clear();
+    scController->removeRows();
     for (const auto &card : Models::Devices(pcmcia_controller_get_device, pcmcia_controller_get_internal_name,
                                             pcmcia_controller_available, 1)) {
         if (!card.available)
@@ -155,8 +178,10 @@ SettingsPcmcia::updateInternalItem(int m)
             controller->addItem(tr("Internal device") +
                                     QStringLiteral(" (%1)").arg(DeviceConfig::DeviceName(internal, internal->internal_name, 0)),
                                 card.id);
-        } else if ((card.id == PCMCIA_CONTROLLER_NONE) || device_is_valid(card.dev, m))
+        } else if ((card.id == PCMCIA_CONTROLLER_NONE) || device_is_valid(card.dev, m)) {
             controller->addItem(card.name, card.id);
+            scController->addDevice(card.dev, card.name);
+        }
     }
     controller->setCurrentIndex(qMax(0, controller->findData(current)));
 }
@@ -230,6 +255,8 @@ SettingsPcmcia::updateCards(int s)
         /* A CompactFlash card is inserted with its image from the status bar. */
         if (pcmcia_card_is_cf(card.id) && (card.id != pcmcia_card_type[s]))
             continue;
+        if (!device_available(card.dev)) /* its ROMs are not there */
+            continue;
         if ((s < socketCount()) &&
             !pcmcia_config_card_fits(card.id, s, machineId, controller->currentData().toInt()))
             continue;
@@ -280,13 +307,6 @@ SettingsPcmcia::updateUsbBus()
     pcmcia_usb_card_pending = usb;
     if (machineId >= 0)
         emit usbBusChanged(machineId);
-}
-
-/* The choice no longer applies once the dialog closes; the saved settings
-   decide again. */
-SettingsPcmcia::~SettingsPcmcia()
-{
-    pcmcia_usb_card_pending = -1;
 }
 
 /* The card in socket s is the same one but its settings (its own, or a

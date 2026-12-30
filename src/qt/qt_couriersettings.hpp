@@ -34,13 +34,15 @@ public:
 
     QByteArray image() const { return settings; }
 
-    /* The settings of the modem on a COM port, counting from 1, or of the
-       internal one for 0. A modem never used has the factory settings. The V.92
-       model has settings of its own, which save() knows by their size. */
-    static QByteArray load(int port, bool v92);
+    /* The EEPROM of the modem on a COM port, counting from 1, or of the
+       internal one for 0, or what the I-modem and the V.92 model have instead.
+       A modem never used has the factory settings. model is one of the
+       library's; all that have an EEPROM are alike here. save() knows it by
+       the size of the image. */
+    static QByteArray load(int port, int model);
     static bool       save(int port, const QByteArray &image);
     /* Its firmware, from that file, or as the modem has updated it. */
-    static QByteArray loadFirmware(int port, bool v92, const char *file);
+    static QByteArray loadFirmware(int port, const char *file, int model);
 
 private:
     using Choices = QList<QPair<QString, int>>;
@@ -60,6 +62,7 @@ private:
 
     void addCountry(QFormLayout *form);
 
+    QWidget *isdnPage(); /* the only one for the I-modem */
     QWidget *callsPage();
     QWidget *connectionPage();
     QWidget *featuresPage();
