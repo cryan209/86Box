@@ -16,6 +16,12 @@
  *          EEPROM: it offers the standard COM port assignments, as the
  *          Courier I-Modem's does.
  *
+ *          The Sportster Vi, the other choice of firmware, has no Plug and Play here.
+ *          How the real one gets its address and interrupt has not been seen,
+ *          so they are settings, as jumpers would be. It is a data and fax
+ *          modem: its handset and speakerphone are not emulated, since the
+ *          ROM of the signal processor behind them has not been dumped.
+ *
  * Authors: Cryan209
  *
  *          Copyright 2026 Cryan209.
@@ -95,7 +101,8 @@ courier_isa_reset(void *priv)
 {
     courier_isa_t *dev = (courier_isa_t *) priv;
 
-    isapnp_power_up_card(dev->card);
+    if (dev->card != NULL)
+        isapnp_power_up_card(dev->card);
 }
 
 static void
@@ -119,8 +126,11 @@ courier_isa_init(const device_t *info)
         return NULL;
     }
 
-    courier_isa_t *dev = (courier_isa_t *) calloc(1, sizeof(courier_isa_t));
-    const uint16_t id  = device_get_config_hex16("pnp_id");
+    courier_isa_t *dev       = (courier_isa_t *) calloc(1, sizeof(courier_isa_t));
+    const uint16_t id        = device_get_config_hex16("pnp_id");
+    const uint16_t base      = device_get_config_hex16("base");
+    const uint8_t  irq       = device_get_config_int("irq");
+    const int      sportster = !strncmp(device_get_config_bios("firmware"), COURIER_SPORTSTER, strlen(COURIER_SPORTSTER));
 
     snprintf(dev->port.name, sizeof(dev->port.name), "ISA");
     dev->modem = courier_internal_open(info, &dev->port, COURIER_SLOT);
@@ -128,11 +138,16 @@ courier_isa_init(const device_t *info)
     com_ports[COURIER_SLOT].enabled = 1;
     serial_set_next_inst(COURIER_SLOT);
     dev->uart = (serial_t *) device_add_inst(&ns16550_device, COURIER_SLOT + 1);
-    serial_setup(dev->uart, 0x0000, 0xff); /* not decoded until the guest assigns it */
 
     serial_endpoint_attach_chardev(&dev->uart->ep, &dev->port);
     /* Keeps the COM port table from replacing the modem with its own device. */
     com_ports[COURIER_SLOT].hotunplug = CHAR_PORT_NOHOTUNPLUG;
+
+    if (sportster) {
+        serial_setup(dev->uart, base, irq);
+        return dev;
+    }
+    serial_setup(dev->uart, 0x0000, 0xff); /* not decoded until the guest assigns it */
 
     memcpy(dev->rom, courier_isa_rom, sizeof(dev->rom));
     dev->rom[ROM_CARD_PRODUCT] = dev->rom[ROM_DEVICE_PRODUCT] = id >> 8;
@@ -144,7 +159,11 @@ courier_isa_init(const device_t *info)
 
 // clang-format off
 static const device_config_t courier_isa_config[] = {
-    COURIER_FIRMWARE_CONFIG,
+    { .name = "firmware", .description = "Firmware", .type = CONFIG_BIOS, .default_string = "v403",
+      .bios = { COURIER_FIRMWARE_LIST,
+                { .name = "December 1995, V.34", .internal_name = COURIER_SPORTSTER "v10", .bios_type = BIOS_NORMAL,
+                  .files_no = 2, .size = 524288, .files = { SPORTSTER_VI_ROM, COURIER_ROM_DSP, "" } },
+                { .files_no = 0 } } },
     {
         .name           = "pnp_id",
         .description    = "Plug and Play ID",
@@ -160,12 +179,47 @@ static const device_config_t courier_isa_config[] = {
         },
         .bios           = { { 0 } }
     },
+    {
+        .name           = "base",
+        .description    = "Address",
+        .type           = CONFIG_HEX16,
+        .default_string = NULL,
+        .default_int    = COM4_ADDR,
+        .file_filter    = NULL,
+        .spinner        = { 0 },
+        .selection      = {
+            { .description = "3F8h (COM1)", .value = COM1_ADDR },
+            { .description = "2F8h (COM2)", .value = COM2_ADDR },
+            { .description = "3E8h (COM3)", .value = COM3_ADDR },
+            { .description = "2E8h (COM4)", .value = COM4_ADDR },
+            { .description = "" }
+        },
+        .bios           = { { 0 } }
+    },
+    {
+        .name           = "irq",
+        .description    = "IRQ",
+        .type           = CONFIG_SELECTION,
+        .default_string = NULL,
+        .default_int    = 5,
+        .file_filter    = NULL,
+        .spinner        = { 0 },
+        .selection      = {
+            { .description = "IRQ 2/9", .value = 2 },
+            { .description = "IRQ 3",   .value = 3 },
+            { .description = "IRQ 4",   .value = 4 },
+            { .description = "IRQ 5",   .value = 5 },
+            { .description = "IRQ 7",   .value = 7 },
+            { .description = "" }
+        },
+        .bios           = { { 0 } }
+    },
     COURIER_CONFIG("5550100")
 };
 // clang-format on
 
 const device_t courier_isa_device = {
-    .name          = "USRobotics Courier V.Everything Internal",
+    .name          = "US Robotics Internal Modem",
     .internal_name = "courier_isa",
     .flags         = DEVICE_ISA,
     .local         = 0,

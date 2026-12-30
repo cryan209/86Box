@@ -4051,6 +4051,9 @@ config_load(void)
         c = ini_find_section(config, "NEC PC-9821 dual GDC + GRCG/EGC");
         if ((c != NULL) && (ini_find_section(config, "NEC PC-9821 dual GDC + GRCG/EGC/PEGC") == NULL))
             ini_rename_section(c, "NEC PC-9821 dual GDC + GRCG/EGC/PEGC");
+        c = ini_find_section(config, "USRobotics Courier V.Everything Internal");
+        if ((c != NULL) && (ini_find_section(config, "US Robotics Internal Modem") == NULL))
+            ini_rename_section(c, "US Robotics Internal Modem");
 
         config_log("VM config loaded.\n\n");
     }

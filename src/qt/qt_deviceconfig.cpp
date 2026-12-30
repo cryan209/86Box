@@ -777,7 +777,8 @@ DeviceConfig::ConfigureDevice(const _device_ *device, int instance, Settings *se
         }
         for (int i = 0; i < static_cast<int>(std::size(models)); i++)
             if (std::any_of(versions.cbegin(), versions.cend(), [i](const Version &version) { return version.model == i; }))
-                model->addItem(tr(models[i].name), i);
+                /* The internal modem is not always a Courier. */
+                model->addItem((((device == &courier_isa_device) && strcmp(models[i].prefix, COURIER_SPORTSTER)) ? QStringLiteral("Courier, ") : QString()) + tr(models[i].name), i);
         model->setObjectName(QStringLiteral("courier_model"));
         model->setEnabled(model->count() > 1);
         const auto list_versions = [firmware, model, versions](const QVariant &chosen) {
@@ -793,9 +794,20 @@ DeviceConfig::ConfigureDevice(const _device_ *device, int instance, Settings *se
             model->setCurrentIndex(model->findData(model_of(config->bios[chosen.toInt()].internal_name)));
             list_versions(chosen);
             connect(model, QOverload<int>::of(&QComboBox::currentIndexChanged), &dc, [list_versions] { list_versions({}); });
-            /* These options mean nothing to the I-modem. */
-            const auto enable_options = [&dc, model] {
-                const bool analog = strcmp(models[model->currentData().toInt()].prefix, COURIER_IMODEM) != 0;
+            /* These options mean nothing to the I-modem or the Sportster. */
+            const auto enable_options = [&dc, model, button] {
+                const char *prefix    = models[model->currentData().toInt()].prefix;
+                const bool  sportster = !strcmp(prefix, COURIER_SPORTSTER);
+                const bool  analog    = strcmp(prefix, COURIER_IMODEM) && !sportster;
+
+                /* It has its address from here, and a Courier from Plug and Play. */
+                for (const char *name : { "base", "irq" })
+                    if (auto *widget = dc.findChild<QWidget *>(name))
+                        widget->setEnabled(sportster);
+                for (const char *name : { "pnp_id", "sw_factory", "sw_dumb" })
+                    if (auto *widget = dc.findChild<QWidget *>(name))
+                        widget->setEnabled(!sportster);
+                button->setEnabled(!sportster);
 
                 for (const char *name : { "direct", "caller_id", "sw_dtr", "sw_noanswer", "sw_noecho", "sw_numeric",
                                           "sw_quiet", "sw_quietanswer", "sw_escape", "sw_carrier" })

@@ -423,6 +423,12 @@ is_imodem(const char *firmware)
     return !strncmp(firmware, COURIER_IMODEM, strlen(COURIER_IMODEM));
 }
 
+static int
+is_sportster(const char *firmware)
+{
+    return !strncmp(firmware, COURIER_SPORTSTER, strlen(COURIER_SPORTSTER));
+}
+
 /* instance is where its lamps are, -1 for a modem without. */
 static char_courier_t *
 courier_create(const device_t *info, int instance, const char *nvr_name, int internal)
@@ -433,12 +439,13 @@ courier_create(const device_t *info, int instance, const char *nvr_name, int int
 
     const int   line    = device_get_config_int("line");
     const char *version = device_get_config_bios("firmware");
+    const int   courier = !is_sportster(version); /* which has options that a Sportster does not */
     const courier_line_t settings = {
         .number   = device_get_config_string("number"),
         .internet = (line == COURIER_LINE_OUTSIDE) ? device_get_config_string("internet_number") : NULL,
-        .direct   = device_get_config_int("direct"),
+        .direct   = courier && device_get_config_int("direct"),
         .others   = device_get_config_int("others"),
-        .russian  = device_get_config_int("caller_id"),
+        .russian  = courier && device_get_config_int("caller_id"),
         .hosts    = device_get_config_string("other_hosts"),
         .sip_server   = (line == COURIER_LINE_SIP) ? device_get_config_string("sip_server") : NULL,
         .sip_user     = device_get_config_string("sip_user"),
@@ -447,7 +454,7 @@ courier_create(const device_t *info, int instance, const char *nvr_name, int int
         .sip_alaw     = device_get_config_int("sip_law")
     };
     dev->firmware = device_get_bios_file(info, version, 0);
-    dev->board    = courier_board_open(dev->firmware, nvr_name, internal, courier_switches(), device_get_config_int("cable"),
+    dev->board    = courier_board_open(dev->firmware, nvr_name, internal, courier ? courier_switches() : 0, device_get_config_int("cable"),
                                        (line != COURIER_LINE_NONE) ? &settings : NULL);
 
     if (instance >= 0) {
@@ -494,7 +501,7 @@ courier_nvr_name(char *name, size_t size, int com_port)
     char nvr_name[40];
 
     COURIER_NVR_NAME(nvr_name, com_port, is_imodem(device_get_config_bios("firmware")));
-    snprintf(name, size, "%s", nvr_name);
+    snprintf(name, size, "%s", is_sportster(device_get_config_bios("firmware")) ? "sportster_isa.nvr" : nvr_name);
 }
 
 /* Onto a port that is not one of the user's. */
@@ -520,7 +527,8 @@ courier_internal_open(const device_t *info, char_port_t *port, int instance)
     char nvr_name[40];
 
     courier_nvr_name(nvr_name, sizeof(nvr_name), 0);
-    char_courier_t *dev = courier_create(info, instance, nvr_name, 1);
+    /* The Sportster has no front panel, and which lamps its firmware lights is not known. */
+    char_courier_t *dev = courier_create(info, is_sportster(device_get_config_bios("firmware")) ? -1 : instance, nvr_name, 1);
     courier_plug(dev, port);
 
     return dev;
@@ -532,7 +540,7 @@ courier_card_open(const device_t *info, char_port_t *port, const char *nvr_name)
     char_courier_t *dev = courier_create(info, -1, nvr_name, 1);
 
     if (dev->board == NULL) {
-        pclog("%s: %s or %s is missing, or not what it should be\n", info->name, dev->firmware, MEGAHERTZ_ROM_DSP);
+        pclog("%s: %s or its signal processor's ROM is missing, or not what it should be\n", info->name, dev->firmware);
         courier_close(dev);
         return NULL;
     }

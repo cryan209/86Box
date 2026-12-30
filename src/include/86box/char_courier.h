@@ -23,6 +23,9 @@
 /* And inside a Megahertz card's only processor, a later one. */
 #define MEGAHERTZ_ROM_DSP "roms/modem/megahertz/tms320c5x.bin"
 
+/* The internal Sportster Vi, which has the Courier's signal processor. */
+#define SPORTSTER_VI_ROM "roms/modem/sportster/vi33600.bin"
+
 /* And beside the processors of the 1991 HST, in two chips: the low bytes and the high ones. */
 #define COURIER_HST_ROM_DSP_LOW  "roms/modem/courier/dsp0529_lo.bin"
 #define COURIER_HST_ROM_DSP_HIGH "roms/modem/courier/dsp0529_hi.bin"
@@ -122,8 +125,9 @@ enum {
    Each is for one model of the modem, and the choice of it is that of the model too. What
    its name here starts with says which: COURIER_MODELS has those, but for the first. */
 #define COURIER_MODELS \
-    { { "", "20 MHz" }, { "25_", "25 MHz" }, { COURIER_IMODEM, "I-modem, for ISDN" } }
-#define COURIER_IMODEM "imodem_"
+    { { "", "20 MHz" }, { "25_", "25 MHz" }, { COURIER_IMODEM, "I-modem, for ISDN" }, { COURIER_SPORTSTER, "Sportster Vi 33600 DSVD" } }
+#define COURIER_IMODEM    "imodem_"
+#define COURIER_SPORTSTER "sportster_" /* only among the internal ones */
 
 #define COURIER_FIRMWARE(text, id, file)                                                       \
     { .name = text, .internal_name = id, .bios_type = BIOS_NORMAL, .files_no = 2,              \
@@ -133,21 +137,23 @@ enum {
     { .name = text, .internal_name = COURIER_IMODEM id, .bios_type = BIOS_NORMAL, .files_no = 2, \
       .size = 753664, .files = { "roms/modem/courier/" file, COURIER_ROM_DSP, "" } }
 
+#define COURIER_FIRMWARE_LIST                                                                  \
+    COURIER_FIRMWARE("ID_SDL 4.03 (7.4.16), V.90 and x2, 2000", "v403", "courier403.bin"),     \
+    COURIER_FIRMWARE("7.6.7, V.90 and x2, December 1998", "v767", "courier767.bin"),           \
+    COURIER_FIRMWARE("7.4.16, V.90 and x2, April 1998", "v7416", "courier7416.bin"),           \
+    COURIER_FIRMWARE("7.3.14, V.90 and x2, March 1998", "v7314", "courier7314.bin"),           \
+    COURIER_FIRMWARE("7.2.1, x2, July 1997", "v721", "courier721.bin"),                        \
+    COURIER_FIRMWARE("7.2.0, x2, June 1997", "v720", "courier720.bin"),                        \
+    COURIER_FIRMWARE("7.1.4, x2, February 1997", "v714", "courier714.bin"),                    \
+    COURIER_FIRMWARE("6.5.4, V.34, September 1996", "v654", "courier654.bin"),                 \
+    COURIER_FIRMWARE("ID_SDL 4.03 (7.4.16), V.90 and x2, 2000", "25_v403", "courier403_25.bin"),\
+    COURIER_FIRMWARE("7.3.14, V.90 and x2, March 1998", "25_v7314", "courier7314_25.bin"),     \
+    COURIER_FIRMWARE_IMODEM("3.0.2, V.90 and x2", "v302", "imodem302.bin")
+
 #define COURIER_FIRMWARE_CONFIG                                                                \
     { .name = "firmware", .description = "Firmware", .type = CONFIG_BIOS,                      \
       .default_string = "v403",                                                                \
-      .bios = { COURIER_FIRMWARE("ID_SDL 4.03 (7.4.16), V.90 and x2, 2000", "v403", "courier403.bin"),\
-                COURIER_FIRMWARE("7.6.7, V.90 and x2, December 1998", "v767", "courier767.bin"),\
-                COURIER_FIRMWARE("7.4.16, V.90 and x2, April 1998", "v7416", "courier7416.bin"),\
-                COURIER_FIRMWARE("7.3.14, V.90 and x2, March 1998", "v7314", "courier7314.bin"),\
-                COURIER_FIRMWARE("7.2.1, x2, July 1997", "v721", "courier721.bin"),            \
-                COURIER_FIRMWARE("7.2.0, x2, June 1997", "v720", "courier720.bin"),            \
-                COURIER_FIRMWARE("7.1.4, x2, February 1997", "v714", "courier714.bin"),        \
-                COURIER_FIRMWARE("6.5.4, V.34, September 1996", "v654", "courier654.bin"),     \
-                COURIER_FIRMWARE("ID_SDL 4.03 (7.4.16), V.90 and x2, 2000", "25_v403", "courier403_25.bin"),\
-                COURIER_FIRMWARE("7.3.14, V.90 and x2, March 1998", "25_v7314", "courier7314_25.bin"),\
-                COURIER_FIRMWARE_IMODEM("3.0.2, V.90 and x2", "v302", "imodem302.bin"),        \
-                { .files_no = 0 } } }
+      .bios = { COURIER_FIRMWARE_LIST, { .files_no = 0 } } }
 
 /* And what follows it. */
 #define COURIER_CONFIG(own_number)                                                             \
