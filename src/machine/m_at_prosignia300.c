@@ -810,10 +810,16 @@ cpq_vs_cache_hit(uint32_t addr)
 static uint8_t *
 cpq_vs_read_ptr(uint32_t addr, uint32_t len)
 {
+    uint8_t       *ptr  = cpq_vs_ram(addr);
     const uint32_t line = (addr >> 4) & (CPQ_VS_CACHE_LINES - 1);
 
-    if (!cpq_vs_cache_active || (((addr & 0x0f) + len) > 16) || (addr < 0x100000) || (cpq_vs_table[cpq_vs_page_index(addr)] & CPQ_VS_UNCACHED))
-        return cpq_vs_ram(addr);
+    if (!cpq_vs_cache_active) {
+        addreadlookup_remapped(mem_logical_addr, addr, (uint32_t) (ptr - ram));
+        return ptr;
+    }
+
+    if ((((addr & 0x0f) + len) > 16) || (addr < 0x100000) || (cpq_vs_table[cpq_vs_page_index(addr)] & CPQ_VS_UNCACHED))
+        return ptr;
 
     if (!cpq_vs_cache_hit(addr)) {
         memcpy(&cpq_vs_cache[line << 4], cpq_vs_ram(addr & ~0x0f), 16);
@@ -823,21 +829,29 @@ cpq_vs_read_ptr(uint32_t addr, uint32_t len)
     return &cpq_vs_cache[addr & (CPQ_VS_CACHE_SIZE - 1)];
 }
 
-static void
-cpq_vs_write(uint32_t addr, uint32_t val, uint32_t len)
+/* Whether a write reaches the RAM. */
+static int
+cpq_vs_write_start(uint32_t addr, uint32_t val, uint32_t len)
 {
     const uint16_t entry = cpq_vs_table[cpq_vs_page_index(addr)];
 
     /* The shadowed ROM at E0000h has its own write protection. */
     if ((addr >> 17) == 7) {
         if (!(cpq_vs_shadow & 2))
-            return;
+            return 0;
     } else if (entry & CPQ_VS_WPROTECT)
-        return;
+        return 0;
 
-    memcpy(cpq_vs_ram(addr), &val, len);
-    if (cpq_vs_cache_active && !(entry & CPQ_VS_UNCACHED) && cpq_vs_cache_hit(addr))
+    /* Only RAM stored at its own address gets a write lookup entry: when code
+       is compiled, mem_flush_write_page() takes any entry for ram[addr] to be
+       the page at addr. The first 640 KB are not stored there. */
+    if (!cpq_vs_cache_active) {
+        if (cpq_vs_ram(addr) == &ram[addr])
+            addwritelookup(mem_logical_addr, addr);
+    } else if (!(entry & CPQ_VS_UNCACHED) && cpq_vs_cache_hit(addr))
         memcpy(&cpq_vs_cache[addr & (CPQ_VS_CACHE_SIZE - 1)], &val, len);
+
+    return 1;
 }
 
 static uint8_t
@@ -861,19 +875,22 @@ cpq_vs_mem_readl(uint32_t addr, UNUSED(void *priv))
 static void
 cpq_vs_mem_writeb(uint32_t addr, uint8_t val, UNUSED(void *priv))
 {
-    cpq_vs_write(addr, val, 1);
+    if (cpq_vs_write_start(addr, val, 1))
+        mem_write_ramb_page(addr, val, &pages[addr >> 12]);
 }
 
 static void
 cpq_vs_mem_writew(uint32_t addr, uint16_t val, UNUSED(void *priv))
 {
-    cpq_vs_write(addr, val, 2);
+    if (cpq_vs_write_start(addr, val, 2))
+        mem_write_ramw_page(addr, val, &pages[addr >> 12]);
 }
 
 static void
 cpq_vs_mem_writel(uint32_t addr, uint32_t val, UNUSED(void *priv))
 {
-    cpq_vs_write(addr, val, 4);
+    if (cpq_vs_write_start(addr, val, 4))
+        mem_write_raml_page(addr, val, &pages[addr >> 12]);
 }
 
 static void
@@ -908,6 +925,17 @@ cpq_vs_map_page(uint32_t page)
     flushmmucache_nopc();
 }
 
+/* Have the recompiler follow writes to the RAM now behind a page. */
+static void
+cpq_vs_track_page(uint32_t page)
+{
+    const uint16_t entry  = cpq_vs_table[page];
+    const uint32_t base   = cpq_vs_page_base(page);
+    const int      mapped = !(entry & CPQ_VS_UNMAPPED) && cpq_vs_bank_size[CPQ_VS_BANK(entry)];
+
+    mem_set_ram_alias(base, mapped ? (uint32_t) (cpq_vs_ram(base) - ram) : 0, cpq_vs_page_size(page), mapped);
+}
+
 static void
 cpq_vs_cache_find_alias(void)
 {
@@ -937,6 +965,7 @@ cpq_vs_table_write(uint32_t addr)
     if (!(addr & 0x104) && (cpq_vs_table[cpq_vs_page] != cpq_vs_entry)) {
         cpq_vs_table[cpq_vs_page] = cpq_vs_entry;
         cpq_vs_map_page(cpq_vs_page);
+        cpq_vs_track_page(cpq_vs_page);
         cpq_vs_cache_find_alias();
     }
 }
@@ -1041,10 +1070,16 @@ cpq_vs_ctrl_readb(uint32_t addr, UNUSED(void *priv))
 static void
 cpq_vs_ctrl_writeb(uint32_t addr, uint8_t val, UNUSED(void *priv))
 {
+    uint8_t changed;
+
     switch (addr & 0x0fff) {
         case 0x0000:
+            changed       = val ^ cpq_vs_shadow;
             cpq_vs_shadow = val;
-            cpq_vs_map_page(7);
+            if (changed & 3) {
+                cpq_vs_map_page(7);
+                mem_invalidate_range(0xe0000, 0xfffff);
+            }
             break;
         case 0x0002:
             cpq_vs_cache_ctrl = val;
@@ -1119,8 +1154,10 @@ cpq_vs_mem_install(void)
                     NULL, MEM_MAPPING_INTERNAL, NULL);
     mem_set_mem_state(0x80c00000, 0x1000, MEM_READ_INTERNAL | MEM_WRITE_INTERNAL);
 
-    for (uint32_t i = 0; i < CPQ_VS_PAGES; i++)
+    for (uint32_t i = 0; i < CPQ_VS_PAGES; i++) {
         cpq_vs_map_page(i);
+        cpq_vs_track_page(i);
+    }
 
     io_sethandler(0xc48, 2, cpq_vs_mem_ctrl_read, NULL, NULL, cpq_vs_mem_ctrl_write, NULL, NULL, NULL);
     io_sethandler(0xc60, 3, cpq_vs_mem_ctrl_read, NULL, NULL, cpq_vs_mem_ctrl_write, NULL, NULL, NULL);
@@ -1167,6 +1204,7 @@ cpq_vs_rom_write(UNUSED(uint16_t port), uint8_t val, UNUSED(void *priv))
 {
     if ((val ^ cpq_vs_rom_ctrl) & 2) {
         memcpy(&rom[0x18000], (val & 2) ? cpq_vs_rom_high : &rom[0x8000], sizeof(cpq_vs_rom_high));
+        mem_invalidate_range(0xf8000, 0xfffff);
         flushmmucache_nopc();
     }
     cpq_vs_rom_ctrl = val;
