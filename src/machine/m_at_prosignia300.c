@@ -899,7 +899,8 @@ cpq_vs_map_page(uint32_t page)
     const uint16_t entry  = cpq_vs_table[page];
     const uint32_t base   = cpq_vs_page_base(page);
     const uint32_t size   = cpq_vs_page_size(page);
-    const uint32_t end    = (uint32_t) (cpq_vs_mem_end & 0x03ff) << 17;
+    const uint32_t blocks = cpq_vs_mem_end & 0x03ff;
+    const uint32_t end    = ((blocks == 0x03ff) ? 0x0400 : blocks) << 17;
     const int      mapped = !(entry & CPQ_VS_UNMAPPED) && cpq_vs_bank_size[CPQ_VS_BANK(entry)];
     uint32_t       state  = mapped ? (MEM_READ_INTERNAL | MEM_WRITE_INTERNAL) : (MEM_READ_EXTANY | MEM_WRITE_EXTANY);
     uint32_t       used   = size;
@@ -914,7 +915,8 @@ cpq_vs_map_page(uint32_t page)
     if ((page == 7) && mapped && (cpq_vs_shadow & 1))
         state = MEM_READ_EXTANY | MEM_WRITE_INTERNAL;
 
-    /* Extended memory ends where C48 says. */
+    /* Extended memory ends where C48 says. 3FFh is taken as no limit: the BIOS
+       writes it before sizing the memory and leaves it there for 128 MB. */
     if (page >= CPQ_VS_LOW_PAGES)
         used = (end <= base) ? 0 : MIN(end - base, size);
     if (used > 0)
