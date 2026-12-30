@@ -382,7 +382,7 @@ TEST(CourierBoard, StartsAgainWhenItsFirmwareHangs)
                                        0xea, 0x00, 0x00, 0x00, 0xf0 }; /* jmp 0f000h:0 */
     static const uint8_t program[] = { 0xb0, 0x40, 0xe6, 0x00,         /* mov al,40h; out 0,al */
                                        0xb0, 0x00, 0xe6, 0x00,         /* mov al,0; out 0,al */
-                                       0xbb, 0x1a, 0x00,               /* mov bx,26 */
+                                       0xbb, 0x0c, 0x00,               /* mov bx,12: 0.6 s */
                                        0x31, 0xc9, 0xe2, 0xfe,         /* xor cx,cx; loop $ */
                                        0x4b, 0x75, 0xf9,               /* dec bx; jnz (the xor) */
                                        0xb0, 0x01, 0xe6, 0x10,         /* mov al,1; out 10h,al */
