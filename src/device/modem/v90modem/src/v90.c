@@ -5212,6 +5212,7 @@ v90_state_t *v90_init_with_v34(v34_state_t *v34, v90_law_t law)
 
     s->v34 = v34;
     s->law = law;
+    s->trn1d_symbols = v90_trn1d_len();
     s->sd_delay_override_samples = -1;
     s->sd_phase_gate = -1;
     s->tx_align_phase = -1;
