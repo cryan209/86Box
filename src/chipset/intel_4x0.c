@@ -466,7 +466,7 @@ i4x0_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
     /* ProSignia 300: the E15 ROM (F000:4922) writes 00470047h to register
        40h, then reads it repeatedly to step through the board strap bytes.
        See the matching read below. */
-    if ((machines[machine].init == machine_at_prosignia300_init) && dev->type == INTEL_430NX && (addr == 0x40 || addr == 0x42)) {
+    if (machine_is_cpq_e15() && dev->type == INTEL_430NX && (addr == 0x40 || addr == 0x42)) {
         if (val == 0x47)
             dev->cpq_strap_cursor = 0;
         return;
@@ -1295,7 +1295,7 @@ i4x0_write(int func, int addr, UNUSED(int len), uint8_t val, void *priv)
                 }
                 break;
             case 0x72: /* SMRAM */
-                if (dev->type == INTEL_430NX && (machines[machine].init == machine_at_prosignia300_init)) {
+                if (dev->type == INTEL_430NX && machine_is_cpq_e15()) {
                     /* The ProSignia 300 is assumed to fix this window at B0000h. */
                     val = (val & 0xfc) | 3;
                 }
@@ -1850,9 +1850,9 @@ i4x0_read(int func, int addr, UNUSED(int len), void *priv)
         ret = regs[addr];
         /* The ProSignia 300 BIOS adds one to the last row boundary before
            using it. */
-        if ((machines[machine].init == machine_at_prosignia300_init) && dev->type == INTEL_430NX && addr == 0x67 && ret)
+        if (machine_is_cpq_e15() && dev->type == INTEL_430NX && addr == 0x67 && ret)
             ret--;
-        if ((machines[machine].init == machine_at_prosignia300_init) && dev->type == INTEL_430NX && addr == 0x40) {
+        if (machine_is_cpq_e15() && dev->type == INTEL_430NX && addr == 0x40) {
             if (dev->cpq_strap_cursor == 0)
                 ret = cpq_e15_cpu_strap();
             /* Board revision. Compaq's configuration utility records FFh
@@ -1917,7 +1917,7 @@ i4x0_reset(void *priv)
         i4x0_write(0, 0x72, 1, 0x02, priv);
     } else if (dev->type >= INTEL_430LX) {
         dev->regs[0x72] &= 0xf7; /* Forcibly unlock the SMRAM register. */
-        i4x0_write(0, 0x72, 1, (dev->type == INTEL_430NX && (machines[machine].init == machine_at_prosignia300_init)) ? 0x03 : 0x00, priv);
+        i4x0_write(0, 0x72, 1, (dev->type == INTEL_430NX && machine_is_cpq_e15()) ? 0x03 : 0x00, priv);
     } else {
         dev->regs[0x57] &= 0xef; /* Forcibly unlock the SMRAM register. */
         i4x0_write(0, 0x57, 1, 0x02, priv);
@@ -2044,7 +2044,7 @@ i4x0_init(const device_t *info)
             dev->drb_unit = 1;
             dev->drb_default = 0x02;
             dev->write_drbs = spd_write_drbs_with_ext;
-            if (machines[machine].init == machine_at_prosignia300_init) {
+            if (machine_is_cpq_e15()) {
                 regs[0x52]      = 0xaa; /* Documented 256 KiB L2. */
                 dev->write_drbs = cpq_e15_write_drbs;
             }
@@ -2285,7 +2285,7 @@ i4x0_init(const device_t *info)
     if (dev->type >= INTEL_430FX)
         i4x0_write(0, 0x72, 1, 0x02, dev);
     else if (dev->type >= INTEL_430LX)
-        i4x0_write(0, 0x72, 1, (dev->type == INTEL_430NX && (machines[machine].init == machine_at_prosignia300_init)) ? 0x03 : 0x00, dev);
+        i4x0_write(0, 0x72, 1, (dev->type == INTEL_430NX && machine_is_cpq_e15()) ? 0x03 : 0x00, dev);
     else
         i4x0_write(0, 0x57, 1, 0x02, dev);
 

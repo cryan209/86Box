@@ -1164,6 +1164,8 @@ extern int             machine_at_celebris5xx_init(const machine_t *);
 
 /* m_at_prosignia300.c */
 extern int             machine_at_prosignia300_init(const machine_t *);
+extern int             machine_at_prosignia500_init(const machine_t *);
+extern int             machine_is_cpq_e15(void);
 
 /* m_at_socket5.c */
 /* i430NX */

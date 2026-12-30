@@ -607,7 +607,7 @@ sio_init(const device_t *info)
 {
     sio_t *dev = (sio_t *) calloc(1, sizeof(sio_t));
 
-    dev->cpq_native_cfg = (machines[machine].init == machine_at_prosignia300_init);
+    dev->cpq_native_cfg = machine_is_cpq_e15();
     pci_add_card(PCI_ADD_SOUTHBRIDGE, dev->cpq_native_cfg ? sio_pci_read : sio_read,
                  dev->cpq_native_cfg ? sio_pci_write : sio_write, dev, &dev->pci_slot);
 

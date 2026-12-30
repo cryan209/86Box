@@ -972,7 +972,7 @@ load_machine(void)
         mem_size = machine_get_min_ram(machine);
 
     /* The ProSignia 300 can only have the memory sizes its SIMM pairs allow. */
-    if (machines[machine].init == machine_at_prosignia300_init) {
+    if (machine_is_cpq_e15()) {
         const int min_ram = machine_get_min_ram(machine);
         const int step    = machine_get_ram_granularity(machine);
         if (mem_size < min_ram)

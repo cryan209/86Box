@@ -2570,7 +2570,7 @@ ncr53c8xx_init(const device_t *info)
 
     dev->chip_rev = 0;
     dev->chip     = info->local & 0xff;
-    dev->cpq_cable_strap = (machines[machine].init == machine_at_prosignia300_init) && (info->local & 0x8000);
+    dev->cpq_cable_strap = machine_is_cpq_e15() && (info->local & 0x8000);
 
     if ((dev->chip != CHIP_810) && (dev->chip != CHIP_820) && !(info->local & 0x8000)) {
         dev->has_bios = device_get_config_int("bios");

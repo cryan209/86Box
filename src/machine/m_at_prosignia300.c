@@ -6,7 +6,8 @@
  *
  *          This file is part of the 86Box distribution.
  *
- *          Implementation of the Compaq ProSignia 300 5/90.
+ *          Implementation of the Compaq ProSignia 300 and 500, which share
+ *          the E15 BIOS.
  *
  * Authors: Cryan209
  *
@@ -43,6 +44,16 @@
 #include <86box/network.h>
 #include <86box/machine.h>
 #include <86box/plat_unused.h>
+
+/* The saved files belong to one model, so that changing between the two does
+   not hand one the other's EISA configuration. */
+static FILE *
+cpq_e15_fopen(const char *what, char *mode)
+{
+    char fn[64];
+    snprintf(fn, sizeof(fn), "%s-%s.nvr", machine_get_internal_name(), what);
+    return nvr_fopen(fn, mode);
+}
 
 /* Indexed management port. Only the status, the register file and the
    EEPROM behind it are implemented. */
@@ -90,7 +101,7 @@ cpq_e15_cm_write(uint16_t port, uint8_t val, void *priv)
 static void
 cpq_e15_cm_close(UNUSED(void *priv))
 {
-    FILE *fp = nvr_fopen("prosignia300-eeprom.nvr", "wb");
+    FILE *fp = cpq_e15_fopen("eeprom", "wb");
     if (fp) {
         fwrite(cpq_e15_cm_eeprom, 1, sizeof(cpq_e15_cm_eeprom), fp);
         fclose(fp);
@@ -103,7 +114,7 @@ cpq_e15_cm_init(UNUSED(const device_t *info))
     cpq_e15_cm_idx = cpq_e15_cm_ready = cpq_e15_cm_reply = 0;
     memset(cpq_e15_cm_regs, 0, sizeof(cpq_e15_cm_regs));
     memset(cpq_e15_cm_eeprom, 0xff, sizeof(cpq_e15_cm_eeprom));
-    FILE *fp = nvr_fopen("prosignia300-eeprom.nvr", "rb");
+    FILE *fp = cpq_e15_fopen("eeprom", "rb");
     if (fp) {
         if (fread(cpq_e15_cm_eeprom, 1, sizeof(cpq_e15_cm_eeprom), fp) != sizeof(cpq_e15_cm_eeprom))
             memset(cpq_e15_cm_eeprom, 0xff, sizeof(cpq_e15_cm_eeprom));
@@ -613,7 +624,7 @@ static void
 cpq_e15_nvsave(void *priv)
 {
     (void) priv;
-    FILE *fp = nvr_fopen("prosignia300-eisa.nvr", "wb");
+    FILE *fp = cpq_e15_fopen("eisa", "wb");
     if (fp) {
         fwrite(cpq_e15_nvram, 1, sizeof(cpq_e15_nvram), fp);
         fclose(fp);
@@ -626,7 +637,7 @@ cpq_e15_nvinit(const device_t *info)
     (void) info;
     memset(cpq_e15_nvram, 0, sizeof(cpq_e15_nvram));
     cpq_e15_nvpage = 0;
-    FILE *fp       = nvr_fopen("prosignia300-eisa.nvr", "rb");
+    FILE *fp       = cpq_e15_fopen("eisa", "rb");
     if (fp) {
         if (fread(cpq_e15_nvram, 1, sizeof(cpq_e15_nvram), fp) != sizeof(cpq_e15_nvram))
             memset(cpq_e15_nvram, 0, sizeof(cpq_e15_nvram));
@@ -643,8 +654,16 @@ static const device_t cpq_e15_nvram_device = {
     .close         = cpq_e15_nvsave
 };
 
+/* True for the ProSignia 300 and 500, for the shared chips they wire up in
+   their own way. */
 int
-machine_at_prosignia300_init(const machine_t *model)
+machine_is_cpq_e15(void)
+{
+    return (machines[machine].init == machine_at_prosignia300_init) || (machines[machine].init == machine_at_prosignia500_init);
+}
+
+static int
+cpq_e15_init(const machine_t *model, uint16_t board_id)
 {
     int ret = bios_load_linear("roms/machines/prosignia300/CPQ053X0.BIN",
                                0x000e0000, 131072, 0);
@@ -665,7 +684,7 @@ machine_at_prosignia300_init(const machine_t *model)
     pci_register_slot(0x0e, PCI_CARD_NORMAL, 5, 6, 5, 6);
     eisa_init(4);
     uint8_t id[4];
-    eisa_make_id(id, "CPQ", 0x0541, 0);
+    eisa_make_id(id, "CPQ", board_id, 0);
     eisa_set_board_id(id);
     io_sethandler(0xc80, 4, cpq_e15_eisa_id, NULL, NULL, NULL, NULL, NULL, NULL);
 
@@ -692,4 +711,16 @@ machine_at_prosignia300_init(const machine_t *model)
         device_add(machine_get_net_device(machine));
 
     return ret;
+}
+
+int
+machine_at_prosignia300_init(const machine_t *model)
+{
+    return cpq_e15_init(model, 0x0541);
+}
+
+int
+machine_at_prosignia500_init(const machine_t *model)
+{
+    return cpq_e15_init(model, 0x0531);
 }

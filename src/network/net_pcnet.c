@@ -3703,7 +3703,7 @@ pcnet_init(const device_t *info)
     dev = calloc(1, sizeof(nic_t));
     dev->name  = info->name;
     dev->board = info->local & 0xff;
-    dev->cpq_intb = (machines[machine].init == machine_at_prosignia300_init) && (info->local & 0x0100) && dev->board == DEV_AM79C970;
+    dev->cpq_intb = machine_is_cpq_e15() && (info->local & 0x0100) && dev->board == DEV_AM79C970;
 
     dev->is_pci = !!(info->flags & DEVICE_PCI);
     dev->is_vlb = !!(info->flags & DEVICE_VLB);
