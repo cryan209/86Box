@@ -10,6 +10,8 @@
  *          Adapters made by NCR and later Symbios and LSI. These
  *          controllers were designed for the PCI bus.
  *
+ *          The older 53C710 is implemented as Compaq's EISA controller.
+ *
  * Authors: Paul Brook (QEMU)
  *          Artyom Tarasenko (QEMU)
  *          TheCollector1995, <mariogplayer@gmail.com>
@@ -35,6 +37,7 @@
 #include <86box/mem.h>
 #include <86box/rom.h>
 #include <86box/pci.h>
+#include <86box/eisa.h>
 #include <86box/device.h>
 #include <86box/nvr.h>
 #include <86box/plat.h>
@@ -52,6 +55,7 @@
 
 #define HA_ID               7
 
+#define CHIP_710            0x7f /* Not a PCI ID */
 #define CHIP_810            0x01
 #define CHIP_820            0x02
 #define CHIP_825            0x03
@@ -208,6 +212,9 @@ typedef enum {
 
 typedef struct ncr53c8xx_t {
     uint8_t       cpq_cable_strap;
+    uint8_t       eisa_slot;
+    uint8_t       eisa_regs[16];
+    uint8_t       regs710[64];
     char          nvr_path[64];
     uint8_t       pci_slot;
     uint8_t       chip, wide, chip_type;
@@ -347,6 +354,37 @@ ncr53c8xx_log(const char *fmt, ...)
 static uint8_t ncr53c8xx_reg_readb(ncr53c8xx_t *dev, uint32_t offset);
 static void    ncr53c8xx_reg_writeb(ncr53c8xx_t *dev, uint32_t offset, uint8_t val);
 
+static uint8_t ncr53c710_readb(ncr53c8xx_t *dev, uint8_t reg);
+static void    ncr53c710_writeb(ncr53c8xx_t *dev, uint8_t reg, uint8_t val);
+
+/* The 53C710 has one bit per SCSI ID. */
+static uint8_t
+ncr53c710_get_id(uint8_t mask)
+{
+    uint8_t id = 0;
+
+    while ((id < 7) && !(mask & (1 << id)))
+        id++;
+
+    return id;
+}
+
+/* The registers as SCRIPTS instructions see them. */
+static uint8_t
+ncr53c8xx_script_readb(ncr53c8xx_t *dev, uint32_t reg)
+{
+    return (dev->chip == CHIP_710) ? ncr53c710_readb(dev, reg & 0x3f) : ncr53c8xx_reg_readb(dev, reg);
+}
+
+static void
+ncr53c8xx_script_writeb(ncr53c8xx_t *dev, uint32_t reg, uint8_t val)
+{
+    if (dev->chip == CHIP_710)
+        ncr53c710_writeb(dev, reg & 0x3f, val);
+    else
+        ncr53c8xx_reg_writeb(dev, reg, val);
+}
+
 static __inline int32_t
 sextract32(uint32_t value, int start, int length)
 {
@@ -457,6 +495,14 @@ ncr53c8xx_read(ncr53c8xx_t *dev, uint32_t addr, uint8_t *buf, uint32_t len)
 {
     ncr53c8xx_log("ncr53c8xx_read(): %08X-%08X, length %i\n", addr, (addr + len - 1), len);
 
+    /* Compaq's drivers have the 710's own SCRIPTS reach its registers at
+       FFFFFF00h. */
+    if ((dev->chip == CHIP_710) && (addr >= 0xffffff00)) {
+        for (uint32_t i = 0; i < len; i++)
+            buf[i] = ncr53c710_readb(dev, (addr + i) & 0x3f);
+        return;
+    }
+
     if (dev->dmode & NCR_DMODE_SIOM) {
         ncr53c8xx_log("NCR 810: Reading from I/O address %04X\n", (uint16_t) addr);
         for (uint32_t i = 0; i < len; i++)
@@ -471,6 +517,12 @@ static void
 ncr53c8xx_write(ncr53c8xx_t *dev, uint32_t addr, uint8_t *buf, uint32_t len)
 {
     ncr53c8xx_log("ncr53c8xx_write(): %08X-%08X, length %i\n", addr, (addr + len - 1), len);
+
+    if ((dev->chip == CHIP_710) && (addr >= 0xffffff00)) {
+        for (uint32_t i = 0; i < len; i++)
+            ncr53c710_writeb(dev, (addr + i) & 0x3f, buf[i]);
+        return;
+    }
 
     if (dev->dmode & NCR_DMODE_DIOM) {
         ncr53c8xx_log("NCR 810: Writing to I/O address %04X\n", (uint16_t) addr);
@@ -494,6 +546,22 @@ read_dword(UNUSED(ncr53c8xx_t *dev), uint32_t addr)
 static void
 do_irq(ncr53c8xx_t *dev, int level)
 {
+    if (dev->chip == CHIP_710) {
+        /* zC88h bits 0-2 choose the interrupt. */
+        static const uint8_t irqs[8] = { 11, 14, 15, 10, 9, 0, 0, 0 };
+        const uint8_t        num     = irqs[dev->eisa_regs[8] & 7];
+
+        if (dev->irq && (!level || (dev->irq != num))) {
+            picintclevel(1 << dev->irq, &dev->irq_state);
+            dev->irq = 0;
+        }
+        if (level && num) {
+            dev->irq = num;
+            picintlevel(1 << num, &dev->irq_state);
+        }
+        return;
+    }
+
     if (level) {
         pci_set_irq(dev->pci_slot, PCI_INTA, &dev->irq_state);
         ncr53c8xx_log("Raising IRQ...\n");
@@ -680,6 +748,8 @@ ncr53c8xx_do_dma(ncr53c8xx_t *dev, int out, uint8_t id)
             ncr53c8xx_log("(ID=%02i LUN=%02i) SCSI Command 0x%02x: SCSI Command Phase 1 on PHASE_DI\n", id, dev->current_lun, dev->last_command);
 #endif
         ncr53c8xx_write(dev, addr, sd->sc->temp_buffer + dev->buffer_pos, count);
+        if ((dev->chip == CHIP_710) && (count > 0))
+            dev->sfbr = sd->sc->temp_buffer[dev->buffer_pos];
     }
 
     dev->temp_buf_len -= count;
@@ -733,7 +803,10 @@ ncr53c8xx_do_command(ncr53c8xx_t *dev, uint8_t id)
         ncr53c8xx_log("(ID=%02i LUN=%02i) SCSI Command 0x%02x: CDB length %i too big\n", id, dev->current_lun, buf[0], dev->dbc);
         dev->dbc = 12;
     }
-    dev->sfbr             = buf[0];
+    /* SFBR holds the first byte received, not sent. Compaq's 710 driver
+       relies on that; the later chips are left as they were. */
+    if (dev->chip != CHIP_710)
+        dev->sfbr = buf[0];
     dev->command_complete = 0;
 
     sd = &scsi_devices[dev->bus][id];
@@ -906,7 +979,8 @@ ncr53c8xx_do_msgout(ncr53c8xx_t *dev, uint8_t id)
     ncr53c8xx_log("MSG out len=%d\n", dev->dbc);
     while (dev->dbc) {
         msg       = ncr53c8xx_get_msgbyte(dev);
-        dev->sfbr = msg;
+        if (dev->chip != CHIP_710)
+            dev->sfbr = msg;
 
         switch (msg) {
             case 0x04:
@@ -1140,7 +1214,10 @@ again:
                     id = read_dword(dev, dev->dsa + sextract32(insn, 0, 24));
                 else
                     id = insn;
-                id = (id >> 16) & 0xf;
+                if (dev->chip == CHIP_710)
+                    id = ncr53c710_get_id(id >> 16);
+                else
+                    id = (id >> 16) & 0xf;
                 if (insn & (1 << 26))
                     addr = dev->dsp + sextract32(addr, 0, 24);
                 dev->dnad = addr;
@@ -1220,12 +1297,12 @@ again:
                         break;
                     case 6: /* To SFBR */
                         if (operator)
-                            op0 = ncr53c8xx_reg_readb(dev, reg);
+                            op0 = ncr53c8xx_script_readb(dev, reg);
                         op1 = data8;
                         break;
                     case 7: /* Read-modify-write */
                         if (operator)
-                            op0 = ncr53c8xx_reg_readb(dev, reg);
+                            op0 = ncr53c8xx_script_readb(dev, reg);
                         if (insn & (1 << 23))
                             op1 = dev->sfbr;
                         else
@@ -1278,7 +1355,7 @@ again:
                 switch (opcode) {
                     case 5: /* From SFBR */
                     case 7: /* Read-modify-write */
-                        ncr53c8xx_reg_writeb(dev, reg, op0);
+                        ncr53c8xx_script_writeb(dev, reg, op0);
                         break;
                     case 6: /* To SFBR */
                         dev->sfbr = op0;
@@ -1372,11 +1449,11 @@ again:
                 if (insn & (1 << 24)) {
                     dma_bm_read(addr, data, n, 4);
                     for (i = 0; i < n; i++)
-                        ncr53c8xx_reg_writeb(dev, reg + i, data[i]);
+                        ncr53c8xx_script_writeb(dev, reg + i, data[i]);
                 } else {
                     ncr53c8xx_log("Store reg 0x%x size %d addr 0x%08x\n", reg, n, addr);
                     for (i = 0; i < n; i++)
-                        data[i] = ncr53c8xx_reg_readb(dev, reg + i);
+                        data[i] = ncr53c8xx_script_readb(dev, reg + i);
                     dma_bm_write(addr, data, n, 4);
                 }
             }
@@ -2719,6 +2796,214 @@ ncr53c8xx_close(void *priv)
         dev = NULL;
     }
 }
+
+/* The 53C710: the same SCRIPTS engine behind an older register layout, on
+   the EISA bus as Compaq's Fast-SCSI-2 controller (CPQ4410 on the ProSignia
+   VS board, CPQ4411 as a card). */
+static uint8_t
+ncr53c710_readb(ncr53c8xx_t *dev, uint8_t reg)
+{
+    uint8_t ret;
+
+    switch (reg) {
+        case 0x00: /* SCNTL0 */
+        case 0x01: /* SCNTL1 */
+        case 0x05: /* SXFER */
+            return ncr53c8xx_reg_readb(dev, reg);
+        case 0x02: /* SDID */
+            return 1 << (dev->sdid & 7);
+        case 0x07: /* SOCL */
+            return dev->socl;
+        case 0x08: /* SFBR */
+            return dev->sfbr;
+        case 0x0b: /* SBCL */
+            return (dev->sstat1 & 7) | ((dev->scntl1 & NCR_SCNTL1_CON) ? 0x20 : 0);
+        case 0x0c: /* DSTAT */
+            return ncr53c8xx_reg_readb(dev, 0x0c);
+        case 0x0d: /* SSTAT0: cleared by reading */
+            ret = dev->sist0 & (NCR_SIST0_MA | NCR_SIST0_CMP | NCR_SIST0_SGE | NCR_SIST0_UDC | NCR_SIST0_RST | NCR_SIST0_PAR);
+            if (dev->sist1 & NCR_SIST1_STO)
+                ret |= 0x20;
+            if (dev->sist0 & (NCR_SIST0_SEL | NCR_SIST0_RSL))
+                ret |= 0x10;
+            dev->sist0 = dev->sist1 = 0;
+            ncr53c8xx_update_irq(dev);
+            return ret;
+        case 0x0e: /* SSTAT1 */
+            return dev->sstat0;
+        case 0x0f: /* SSTAT2 */
+            return dev->sstat1;
+        case 0x10 ... 0x13: /* DSA */
+        case 0x1c ... 0x1f: /* TEMP */
+        case 0x24 ... 0x27: /* DBC, DCMD */
+        case 0x28 ... 0x2f: /* DNAD, DSP */
+        case 0x30 ... 0x37: /* DSPS, SCRATCH */
+        case 0x39:          /* DIEN */
+            return ncr53c8xx_reg_readb(dev, reg);
+        case 0x15: /* CTEST1: DMA FIFO empty */
+            return 0xf0;
+        case 0x16: /* CTEST2 */
+            ret = 0x01;
+            if (dev->istat & NCR_ISTAT_SIGP) {
+                dev->istat &= ~NCR_ISTAT_SIGP;
+                ret |= 0x40;
+            }
+            return ret;
+        case 0x20: /* DFIFO */
+            return dev->dfifo & 0x7f;
+        case 0x21: /* ISTAT */
+            return ncr53c8xx_reg_readb(dev, 0x14);
+        case 0x22: /* CTEST8: revision in the high half */
+            return 0x20 | (dev->regs710[reg] & 0x0f);
+        case 0x3c ... 0x3f: /* ADDER */
+            return dev->adder >> ((reg & 3) * 8);
+        case 0x09: /* SIDL */
+        case 0x0a: /* SBDL */
+        case 0x17: /* CTEST3 */
+        case 0x23: /* LCRC */
+            return 0;
+        default:
+            return dev->regs710[reg];
+    }
+}
+
+static void
+ncr53c710_writeb(ncr53c8xx_t *dev, uint8_t reg, uint8_t val)
+{
+    dev->regs710[reg] = val;
+
+    switch (reg) {
+        case 0x00: /* SCNTL0 */
+        case 0x05: /* SXFER */
+            ncr53c8xx_reg_writeb(dev, reg, val);
+            break;
+        case 0x01: /* SCNTL1: bits 0 and 1 are not the later chips' */
+            ncr53c8xx_reg_writeb(dev, reg, val & 0xfc);
+            break;
+        case 0x02: /* SDID */
+            if (val)
+                dev->sdid = ncr53c710_get_id(val);
+            break;
+        case 0x03: /* SIEN */
+            dev->sien0 = val & (NCR_SIST0_MA | NCR_SIST0_CMP | NCR_SIST0_SGE | NCR_SIST0_UDC | NCR_SIST0_RST | NCR_SIST0_PAR);
+            if (val & 0x10)
+                dev->sien0 |= NCR_SIST0_SEL | NCR_SIST0_RSL;
+            dev->sien1 = (val & 0x20) ? NCR_SIST1_STO : 0;
+            ncr53c8xx_update_irq(dev);
+            break;
+        case 0x07: /* SOCL */
+            dev->socl = val;
+            break;
+        case 0x08: /* SFBR */
+            dev->sfbr = val;
+            break;
+        case 0x10 ... 0x13: /* DSA */
+        case 0x1c ... 0x1f: /* TEMP */
+        case 0x24 ... 0x26: /* DBC */
+        case 0x28 ... 0x2f: /* DNAD, DSP */
+        case 0x30 ... 0x37: /* DSPS, SCRATCH */
+        case 0x39:          /* DIEN */
+            ncr53c8xx_reg_writeb(dev, reg, val);
+            break;
+        case 0x21: /* ISTAT */
+            ncr53c8xx_reg_writeb(dev, 0x14, val & ~NCR_ISTAT_INTF);
+            break;
+        case 0x38: /* DMODE: only manual start matters here */
+            ncr53c8xx_reg_writeb(dev, reg, val & NCR_DMODE_MAN);
+            break;
+        case 0x3b: /* DCNTL */
+            ncr53c8xx_reg_writeb(dev, reg, val & (NCR_DCNTL_SSM | NCR_DCNTL_STD));
+            break;
+        default:
+            break;
+    }
+}
+
+static uint8_t
+ncr53c710_eisa_read(uint16_t port, void *priv)
+{
+    ncr53c8xx_t   *dev = (ncr53c8xx_t *) priv;
+    const uint16_t off = port & 0x0fff;
+
+    if (off < 0x40)
+        return ncr53c710_readb(dev, off);
+    if ((off >= 0xc80) && (off < 0xc84))
+        return eisa_slot_id(dev->eisa_slot, off & 3);
+    if ((off >= 0xc84) && (off < 0xc90))
+        return dev->eisa_regs[off & 0x0f];
+    return 0xff;
+}
+
+static void
+ncr53c710_eisa_write(uint16_t port, uint8_t val, void *priv)
+{
+    ncr53c8xx_t   *dev = (ncr53c8xx_t *) priv;
+    const uint16_t off = port & 0x0fff;
+
+    if (off < 0x40)
+        ncr53c710_writeb(dev, off, val);
+    else if ((off >= 0xc84) && (off < 0xc90)) {
+        dev->eisa_regs[off & 0x0f] = val;
+        ncr53c8xx_update_irq(dev);
+    }
+}
+
+static void
+ncr53c710_eisa_reset(void *priv)
+{
+    ncr53c8xx_t *dev = (ncr53c8xx_t *) priv;
+
+    ncr53c8xx_soft_reset(dev);
+    ncr53c8xx_update_irq(dev);
+    memset(dev->eisa_regs, 0, sizeof(dev->eisa_regs));
+    memset(dev->regs710, 0, sizeof(dev->regs710));
+}
+
+static void *
+ncr53c710_init(const device_t *info)
+{
+    ncr53c8xx_t *dev = calloc(1, sizeof(ncr53c8xx_t));
+    uint8_t      id[4];
+
+    dev->chip      = CHIP_710;
+    dev->bus       = scsi_get_bus();
+    dev->eisa_slot = info->local & 0x0f;
+    scsi_bus_set_speed(dev->bus, 10000000.0);
+
+    eisa_make_id(id, "CPQ", info->local >> 16, 0);
+    if (!eisa_add(dev->eisa_slot, id, ncr53c710_eisa_read, ncr53c710_eisa_write, ncr53c710_eisa_reset, dev)) {
+        free(dev);
+        return NULL;
+    }
+
+    ncr53c8xx_soft_reset(dev);
+    timer_add(&dev->timer, ncr53c8xx_callback, dev, 0);
+
+    return dev;
+}
+
+static void
+ncr53c710_close(void *priv)
+{
+    ncr53c8xx_t *dev = (ncr53c8xx_t *) priv;
+
+    eisa_remove(dev->eisa_slot);
+    free(dev);
+}
+
+const device_t ncr53c710_onboard_eisa_device = {
+    .name          = "NCR 53c710 (Compaq Fast-SCSI-2) On-Board",
+    .internal_name = "ncr53c710_onboard_eisa",
+    .flags         = DEVICE_EISA,
+    .local         = 0x44100008, /* CPQ4410 in slot 8 */
+    .init          = ncr53c710_init,
+    .close         = ncr53c710_close,
+    .reset         = NULL,
+    .available     = NULL,
+    .speed_changed = NULL,
+    .force_redraw  = NULL,
+    .config        = NULL
+};
 
 static const device_config_t ncr53c8xx_pci_config[] = {
   // clang-format off

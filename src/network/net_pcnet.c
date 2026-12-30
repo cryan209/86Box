@@ -284,6 +284,7 @@ typedef struct {
     int           base_irq;
     int           dma_channel;
     uint8_t       cpq_intb;
+    uint8_t       cpq_vs; /* ProSignia VS onboard */
     uint8_t       pci_slot; /* PCI card slot */
     uint8_t       irq_state;
     int           xmit_pos;
@@ -595,6 +596,20 @@ pcnet_do_irq(nic_t *dev, int issue)
         else
             pci_clear_irq(dev->pci_slot, pin, &dev->irq_state);
     } else {
+        /* The ProSignia VS wires INTR0-3 to IRQ 10, 11, 14 and 15; BCR21
+           INTSEL picks one. */
+        if (dev->cpq_vs) {
+            static const uint8_t irqs[4] = { 10, 11, 14, 15 };
+            const int            irq     = irqs[dev->aBCR[BCR_INTCON] & 0x0003];
+
+            if (irq != dev->base_irq) {
+                if (dev->irq_level)
+                    picintclevel(1 << dev->base_irq, &dev->irq_state);
+                else
+                    picintc(1 << dev->base_irq);
+                dev->base_irq = irq;
+            }
+        }
         /* The PCnet-32's BCR2 INTLEVEL (Am79C965A, BCR2 bit 7): 0 drives its interrupt
            pin high while asserted (edge, not shareable), 1 low and floats it otherwise (level,
            shareable). A mode change first releases what the old mode drove. */
@@ -2436,6 +2451,8 @@ pcnet_bcr_writew(nic_t *dev, uint16_t rap, uint16_t val)
             if (!dev->is_vlb || !CSR_STOP(dev))
                 break;
             dev->aBCR[rap] = val & 0x0183;
+            if (dev->cpq_vs)
+                pcnetUpdateIrq(dev);
             pcnet_vlb_io_update(dev); /* IOAW24 */
             break;
 
@@ -3836,8 +3853,10 @@ pcnet_init(const device_t *info)
             isapnp_add_card(&dev->aPROM[0x40], sizeof(am79c961_pnp_rom), pcnet_pnp_config_changed, NULL, pcnet_pnp_read_vendor_reg, pcnet_pnp_write_vendor_reg, dev);
         }
     } else {
-        dev->base_address = device_get_config_hex16("base");
-        dev->base_irq     = device_get_config_int("irq");
+        /* The ProSignia VS BIOS finds its chip at 300h and moves it to 8800h. */
+        dev->cpq_vs       = dev->is_vlb && (info->local & 0x0100);
+        dev->base_address = dev->cpq_vs ? 0x0300 : device_get_config_hex16("base");
+        dev->base_irq     = dev->cpq_vs ? 10 : device_get_config_int("irq");
         if (dev->is_vlb)
             dev->dma_channel = -1;
         else
@@ -3867,8 +3886,9 @@ pcnet_init(const device_t *info)
         int                       changed = 0;
 
         if (dev->is_vlb) {
-            /* Am79C965A: byte 8 is the IRQ for AMD's drivers. */
-            dev->aPROM[8] = dev->base_irq;
+            /* Am79C965A: byte 8 is the IRQ for AMD's drivers. The ProSignia VS BIOS
+               writes it, and AMD's driver leaves it out of the checksum there. */
+            dev->aPROM[8] = dev->cpq_vs ? 0 : dev->base_irq;
             for (c = 0, checksum = 0; c < 16; c++)
                 if ((c != 12) && (c != 13))
                     checksum += dev->aPROM[c];
@@ -4208,6 +4228,20 @@ const device_t pcnet_am79c960_vlb_device = {
     .speed_changed = NULL,
     .force_redraw  = NULL,
     .config        = pcnet_vlb_config
+};
+
+const device_t pcnet_am79c965_cpq_onboard_device = {
+    .name          = "AMD PCnet-32 (Compaq ProSignia VS On-Board)",
+    .internal_name = "pcnetvlb_cpq_onboard",
+    .flags         = DEVICE_VLB,
+    .local         = DEV_AM79C960_VLB | 0x0100,
+    .init          = pcnet_init,
+    .close         = pcnet_close,
+    .reset         = NULL,
+    .available     = NULL,
+    .speed_changed = NULL,
+    .force_redraw  = NULL,
+    .config        = pcnet_pci_config
 };
 
 const device_t pcnet_am79c961_device = {

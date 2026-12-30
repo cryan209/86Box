@@ -22,6 +22,7 @@
 #ifndef SCSI_NCR53C8XX_H
 #define SCSI_NCR53C8XX_H
 
+extern const device_t ncr53c710_onboard_eisa_device;
 extern const device_t ncr53c810_pci_device;
 extern const device_t ncr53c810_onboard_pci_device;
 extern const device_t ncr53c815_pci_device;

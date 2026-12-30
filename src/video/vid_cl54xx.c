@@ -6536,7 +6536,9 @@ gd54xx_init(const device_t *info)
             break;
 
         case CIRRUS_ID_CLGD5420:
-            if (local & 0x200)
+            if ((local & 0x200) && (machines[machine].init == machine_at_prosigniavs_init))
+                romfn = "roms/machines/prosigniavs/CPQ07X10.BIN";
+            else if (local & 0x200)
                 romfn = NULL;
             else
                 romfn = BIOS_GD5420_PATH;
