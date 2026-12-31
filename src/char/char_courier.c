@@ -165,7 +165,7 @@ courier_handset_press(int port)
 void
 courier_buttons_press(int port, int which)
 {
-    if ((port < 0) || (port >= SERIAL_MAX) || !atomic_load(&lamps_fitted[port]) || !(atomic_load(&lamps_lit[port]) & COURIER_LAMPS_MESSAGE))
+    if ((port < 0) || (port >= SERIAL_MAX) || !atomic_load(&lamps_fitted[port]) || !(atomic_load(&lamps_lit[port]) & COURIER_LAMPS_VOLUME))
         return;
     atomic_fetch_and(&lamps_lit[port], ~(COURIER_PRESS_BOTH << COURIER_LAMPS_BUTTONS));
     atomic_fetch_or(&lamps_lit[port], which << COURIER_LAMPS_BUTTONS);
@@ -549,10 +549,11 @@ courier_create(const device_t *info, int instance, const char *nvr_name, int int
                                        (line != COURIER_LINE_NONE) ? &settings : NULL);
 
     const int message = external && !strncmp(version, SPORTSTER_MESSAGE, strlen(SPORTSTER_MESSAGE));
-    dev->has_buttons  = message && (instance >= 0);
+    const int voice   = message || (external && !strncmp(version, SPORTSTER_VOICE, strlen(SPORTSTER_VOICE)));
+    dev->has_buttons  = voice && (instance >= 0);
     if (instance >= 0) {
         atomic_store(&lamps_lit[instance], is_imodem(version) ? COURIER_LAMPS_ISDN :
-                     (external ? (COURIER_LAMPS_SPORTSTER | (message ? COURIER_LAMPS_MESSAGE : 0)) : (courier ? 0 : COURIER_LAMPS_HANDSET)));
+                     (external ? (COURIER_LAMPS_SPORTSTER | (voice ? COURIER_LAMPS_VOLUME : 0) | (message ? COURIER_LAMPS_MESSAGE : 0)) : (courier ? 0 : COURIER_LAMPS_HANDSET)));
         atomic_store(&lamps_fitted[instance], 1);
     }
 

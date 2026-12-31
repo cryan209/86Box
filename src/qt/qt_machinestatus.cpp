@@ -393,10 +393,16 @@ courierLampWidth(int lamp)
     return (strlen(courierLampNames[lamp]) > 2) ? 21 : 14; /* three letters are wider */
 }
 
-/* The MessagePlus's buttons follow its lamps. The last is for both together, which one mouse
-   cannot do otherwise. */
+/* The buttons of the Sportsters with voice follow their lamps. The last, which only the
+   MessagePlus has a use for, is for both together, which one mouse cannot do otherwise. */
 static const int     courierButtons[]   = { COURIER_PRESS_DOWN, COURIER_PRESS_UP, COURIER_PRESS_BOTH };
 static constexpr int courierButtonWidth = 16;
+
+static int
+courierButtonCount(int lamps)
+{
+    return (lamps & COURIER_LAMPS_MESSAGE) ? 3 : ((lamps & COURIER_LAMPS_VOLUME) ? 2 : 0);
+}
 
 /* The one at a place on the panel. */
 static int
@@ -404,7 +410,7 @@ courierButtonAt(int lamps, int x)
 {
     for (int i : courierPanelLamps(lamps))
         x -= courierLampWidth(i);
-    if (!(lamps & COURIER_LAMPS_MESSAGE) || (x < 0) || (x >= courierButtonWidth * int(std::size(courierButtons))))
+    if ((x < 0) || (x >= courierButtonWidth * courierButtonCount(lamps)))
         return COURIER_PRESS_NONE;
     return courierButtons[x / courierButtonWidth];
 }
@@ -416,7 +422,7 @@ static QPixmap
 courierLampsPixmap(int lamps, qreal scale, const QColor &text)
 {
     const auto &panel = courierPanelLamps(lamps);
-    int         total = (lamps & COURIER_LAMPS_MESSAGE) ? courierButtonWidth * int(std::size(courierButtons)) : 0;
+    int         total = courierButtonWidth * courierButtonCount(lamps);
 
     if (lamps & COURIER_LAMPS_HANDSET) {
         /* A telephone, with its handset tilted while it is up. */
@@ -467,11 +473,12 @@ courierLampsPixmap(int lamps, qreal scale, const QColor &text)
         x += w;
     }
 
-    if (lamps & COURIER_LAMPS_MESSAGE) {
+    if (courierButtonCount(lamps)) {
         const int held = (lamps >> COURIER_LAMPS_BUTTONS) & COURIER_PRESS_BOTH;
 
         painter.setRenderHint(QPainter::Antialiasing);
-        for (int which : courierButtons) {
+        for (int i = 0; i < courierButtonCount(lamps); i++) {
+            const int     which = courierButtons[i];
             const bool    down  = held == which;
             const QPointF c     = QPointF(x + courierButtonWidth / 2.0, 8);
             QColor        frame = text;
@@ -717,6 +724,8 @@ struct MachineStatus::States {
             tip += QStringLiteral("\n") + tr("ARQ is green while it takes messages, and blinks once for each new one")
                 + QStringLiteral("\n") + tr("The arrows are the volume, or the messages while they play")
                 + QStringLiteral("\n") + tr("The last button plays the messages, or stops them");
+        else if (lamps & COURIER_LAMPS_VOLUME)
+            tip += QStringLiteral("\n") + tr("The arrows are the volume");
         if (lamps & COURIER_LAMPS_ONLINE)
             switch ((lamps >> COURIER_LAMPS_ACCOUNT) & 7) {
                 case COURIER_ACCOUNT_TRYING:

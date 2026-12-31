@@ -68,8 +68,10 @@ enum {
 #define COURIER_LAMPS_HANDSET   0x40000
 #define COURIER_HANDSET_UP      0x80000
 
-/* The MessagePlus has two buttons beside its lamps, and the one of ARQ can be green as well:
-   whether that is lit, and from this bit up which buttons are held down. */
+/* The Sportsters with voice have two buttons beside their lamps, for the volume. The
+   MessagePlus uses both together, and its lamp of ARQ can be green as well: whether that is
+   lit, and from this bit up which buttons are held down. */
+#define COURIER_LAMPS_VOLUME    0x8000000
 #define COURIER_LAMPS_MESSAGE   0x1000000
 #define COURIER_MESSAGE_LIT     0x800000
 #define COURIER_LAMPS_BUTTONS   25
