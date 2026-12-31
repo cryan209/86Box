@@ -1280,7 +1280,16 @@ machine_at_prosigniavs_init(const machine_t *model)
 
     cpq_vs_mem_install();
     cpq_vs_board_install();
+
+    /* The EISA parts of the DMA and interrupt controllers, which the
+       ProSignia 300 gets from its Intel bridge. The BIOS programs them. */
+    dma_set_params(1, 0xffffffff);
+    dma_ext_mode_init();
+    dma_high_page_init();
     dma_eisa_init();
+    pic_elcr_set_enabled(1);
+    pic_elcr_io_handler(1);
+
     if (scsi_card_current[0] == SCSI_CARD_INTERNAL)
         device_add(machine_get_scsi_device(machine));
 
