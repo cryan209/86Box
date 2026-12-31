@@ -392,6 +392,30 @@ courierLampsPixmap(int lamps, qreal scale, const QColor &text)
     const auto   &panel  = (lamps & COURIER_LAMPS_ISDN) ? courierIsdnPanel : ((lamps & COURIER_LAMPS_SPORTSTER) ? sportsterPanel : courierPanel);
     int           total  = 0;
 
+    if (lamps & COURIER_LAMPS_HANDSET) {
+        /* A telephone, with its handset tilted while it is up. */
+        QPixmap phone(pixmap_size * scale);
+        phone.setDevicePixelRatio(scale);
+        phone.fill(Qt::transparent);
+
+        const bool up = lamps & COURIER_HANDSET_UP;
+        QPainter   painter(&phone);
+        painter.setRenderHint(QPainter::Antialiasing);
+        painter.setPen(Qt::NoPen);
+        painter.setBrush(text);
+        painter.drawRoundedRect(QRectF(3, 9, 10, 6), 1.5, 1.5);
+        painter.setBrush(up ? QColor(0x20, 0xb0, 0x40) : text);
+        if (up) {
+            painter.translate(8, 4);
+            painter.rotate(-25);
+            painter.translate(-8, -5);
+        }
+        painter.drawRoundedRect(QRectF(1, 3, 14, 3), 1.5, 1.5);
+        painter.drawRoundedRect(QRectF(1, 3, 4, 5), 1.5, 1.5);
+        painter.drawRoundedRect(QRectF(11, 3, 4, 5), 1.5, 1.5);
+        return phone;
+    }
+
     for (int i : panel)
         total += width(i);
 
@@ -619,7 +643,7 @@ struct MachineStatus::States {
 
     std::array<std::unique_ptr<QLabel>, BOARD_LED_MAX> board_leds;
     std::array<int, BOARD_LED_MAX>                     board_led_shown;
-    std::array<std::unique_ptr<QLabel>, SERIAL_MAX>    courier_lamps;
+    std::array<std::unique_ptr<ClickableLabel>, SERIAL_MAX> courier_lamps;
     std::array<int, SERIAL_MAX>                        courier_lamps_shown;
 
     void showCourierLamps(int port, int lamps)
@@ -629,11 +653,14 @@ struct MachineStatus::States {
         courier_lamps_shown[port] = lamps;
         label->setPixmap(courierLampsPixmap(lamps, label->devicePixelRatioF(), label->palette().color(QPalette::WindowText)));
 
-        QString tip = (port == (SERIAL_MAX - 1)) ? tr("Courier modem (ISA)")
+        QString tip = (lamps & COURIER_LAMPS_HANDSET) ? tr("Sportster Vi's handset")
+            : (port == (SERIAL_MAX - 1)) ? tr("Courier modem (ISA)")
             : ((lamps & COURIER_LAMPS_SPORTSTER) ? tr("Sportster modem (COM%1)") : tr("Courier modem (COM%1)")).arg(port + 1);
         if (!(lamps & COURIER_LAMPS_ONLINE))
             tip += QStringLiteral("\n") + tr("The modem's ROM files are missing");
-        else
+        else if (lamps & COURIER_LAMPS_HANDSET)
+            tip += QStringLiteral("\n") + ((lamps & COURIER_HANDSET_UP) ? tr("Click to put it down") : tr("Click to pick it up"));
+        if (lamps & COURIER_LAMPS_ONLINE)
             switch ((lamps >> COURIER_LAMPS_ACCOUNT) & 7) {
                 case COURIER_ACCOUNT_TRYING:
                     tip += QStringLiteral("\n") + tr("SIP: registering");
@@ -1520,7 +1547,8 @@ MachineStatus::refresh(QStatusBar *sbar)
         const int lamps = courier_lamps_take(i);
         if (lamps < 0)
             continue;
-        d->courier_lamps[i] = std::make_unique<QLabel>();
+        d->courier_lamps[i] = std::make_unique<ClickableLabel>();
+        connect(d->courier_lamps[i].get(), &ClickableLabel::clicked, this, [i] { courier_handset_press(i); });
         sbar->addWidget(d->courier_lamps[i].get());
         d->showCourierLamps(i, lamps);
     }

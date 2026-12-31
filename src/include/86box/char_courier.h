@@ -26,6 +26,10 @@
 /* The internal Sportster Vi, which has the Courier's signal processor. */
 #define SPORTSTER_VI_ROM "roms/modem/sportster/vi33600.bin"
 
+/* It has a second one for speech during a data call. It works without this ROM, but then
+   has no handset. */
+#define SPORTSTER_VI_ROM_VOICE "roms/modem/sportster/vi_voice.bin"
+
 /* The external Sportsters have one processor, as the Megahertz cards do. In the fax modems
    it has a larger ROM, and in the voice modems that of the cards. */
 #define SPORTSTER_ROM_DSP "roms/modem/sportster/tms320c5x.bin"
@@ -60,6 +64,9 @@ enum {
 #define COURIER_LAMPS_ISDN   0x10000
 /* And with this one, that of an external Sportster. */
 #define COURIER_LAMPS_SPORTSTER 0x20000
+/* Or nothing but the handset of the Sportster Vi, which is a button, and whether it is up. */
+#define COURIER_LAMPS_HANDSET   0x40000
+#define COURIER_HANDSET_UP      0x80000
 
 /* And from this bit up, how its account with a SIP server is. */
 #define COURIER_LAMPS_ACCOUNT 20
@@ -91,6 +98,9 @@ extern "C" {
    1 << COURIER_LAMP_*; -1 if that port has no Courier. Any thread. RD and SD
    are cleared by the call, so that a short burst is seen once. */
 extern int courier_lamps_take(int port);
+
+/* Lifts the handset of the modem on that port, or puts it down. Any thread. */
+extern void courier_handset_press(int port);
 
 #ifdef EMU_CHAR_H
 extern const device_t courier_isa_device;
@@ -211,7 +221,8 @@ enum {
           SPORTSTER_FIRMWARE("56K Voice, V.90, firmware 12.1.0", SPORTSTER_VOICE "v12_1_0", "voice56k_12_1_0.bin", 524288, MEGAHERTZ_ROM_DSP), \
           { .files_no = 0 } } }
 
-/* The voice modems have a socket for one. Their loudspeaker and earpiece are always heard. */
+/* The voice modems have a socket for one, or a handset. Their loudspeaker and earpiece are
+   always heard. */
 #define SPORTSTER_CONFIG_MICROPHONE                                                            \
     COURIER_CHECK("microphone", "Sound input as microphone")
 

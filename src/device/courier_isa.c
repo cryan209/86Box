@@ -216,6 +216,7 @@ static const device_config_t courier_isa_config[] = {
         },
         .bios           = { { 0 } }
     },
+    SPORTSTER_CONFIG_MICROPHONE,
     COURIER_CONFIG("5550100")
 };
 // clang-format on

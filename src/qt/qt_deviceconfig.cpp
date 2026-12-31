@@ -801,7 +801,7 @@ DeviceConfig::ConfigureDevice(const _device_ *device, int instance, Settings *se
                 const bool  analog    = strcmp(prefix, COURIER_IMODEM) && !sportster;
 
                 /* It has its address from here, and a Courier from Plug and Play. */
-                for (const char *name : { "base", "irq" })
+                for (const char *name : { "base", "irq", "microphone" })
                     if (auto *widget = dc.findChild<QWidget *>(name))
                         widget->setEnabled(sportster);
                 for (const char *name : { "pnp_id", "sw_factory", "sw_dumb" })

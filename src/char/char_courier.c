@@ -27,6 +27,7 @@
  *                 mu-law at 8000 Hz; none while the speaker is off
  *            11   from the modem, more of its lamps: B1 B2 HS from bit 0
  *            12   to the modem, a sample from its microphone, as those of 10
+ *            13   to the modem, whether its handset is up
  *
  * Authors: Cryan209
  *
@@ -44,6 +45,8 @@
 #include <86box/char_courier_board.h>
 #include <86box/modem/modem_common.h>
 #include <86box/modem/modem_sound.h>
+#include <86box/mem.h>
+#include <86box/rom.h>
 #include <86box/sound.h>
 #include <86box/timer.h>
 
@@ -61,6 +64,7 @@
 #define TAG_SPEAKER     10
 #define TAG_MORE_LAMPS  11
 #define TAG_MICROPHONE  12
+#define TAG_HANDSET     13
 
 #define WANT_LAMPS      1
 #define WANT_SPEAKER    2
@@ -112,6 +116,8 @@ typedef struct {
     double   speaker_pos;     /* between speaker_near[1] and [2] */
     double   speaker_near[4]; /* the samples around the one to play */
 
+    int handset;          /* it has one */
+    int handset_up;       /* as the modem was told */
     int microphone;       /* it has one */
     int microphone_sum;   /* of the samples that make up the next one */
     int microphone_count;
@@ -142,6 +148,13 @@ courier_lamps_take(int port)
         return -1;
 
     return atomic_fetch_and(&lamps_lit[port], ~data);
+}
+
+void
+courier_handset_press(int port)
+{
+    if ((courier_lamps_take(port) >= 0) && (atomic_load(&lamps_lit[port]) & COURIER_LAMPS_HANDSET))
+        atomic_fetch_xor(&lamps_lit[port], COURIER_HANDSET_UP);
 }
 
 /* The lamps the firmware drives, in the order the cable carries them. */
@@ -408,6 +421,8 @@ courier_microphone(int16_t *buffer, int len, void *priv)
 
     if (rate <= 0)
         rate = SOUND_FREQ;
+    if (dev->handset && !dev->handset_up)
+        return;
 
     for (int i = 0; i < len; i++) {
         dev->microphone_sum += (buffer[i << 1] + buffer[(i << 1) + 1]) / 2;
@@ -429,6 +444,14 @@ courier_board_timer(void *priv)
     char_courier_t *dev = (char_courier_t *) priv;
 
     timer_on_auto(&dev->timer, 1000.0);
+    if (dev->handset) {
+        const int up = !!(atomic_load(&lamps_lit[dev->instance]) & COURIER_HANDSET_UP);
+        if (up != dev->handset_up) {
+            dev->handset_up = up;
+            courier_queue(dev, TAG_HANDSET, (uint8_t) up);
+            courier_flush(dev);
+        }
+    }
     courier_board_tick(dev->board);
 }
 
@@ -503,13 +526,14 @@ courier_create(const device_t *info, int instance, const char *nvr_name, int int
                                        (line != COURIER_LINE_NONE) ? &settings : NULL);
 
     if (instance >= 0) {
-        atomic_store(&lamps_lit[instance], is_imodem(version) ? COURIER_LAMPS_ISDN : (external ? COURIER_LAMPS_SPORTSTER : 0));
+        atomic_store(&lamps_lit[instance], is_imodem(version) ? COURIER_LAMPS_ISDN : (external ? COURIER_LAMPS_SPORTSTER : (courier ? 0 : COURIER_LAMPS_HANDSET)));
         atomic_store(&lamps_fitted[instance], 1);
     }
 
     dev->speaker = sound_source_add_stream(I_NORMAL, courier_speaker, dev);
 
-    dev->microphone = external && (dev->board != NULL) && !strncmp(version, SPORTSTER_VOICE, strlen(SPORTSTER_VOICE))
+    dev->handset    = (instance >= 0) && !external && !courier;
+    dev->microphone = (dev->board != NULL) && (dev->handset || (external && !strncmp(version, SPORTSTER_VOICE, strlen(SPORTSTER_VOICE))))
         && device_get_config_int("microphone");
     if (dev->microphone) {
         sound_in_add_handler(courier_microphone, dev);
@@ -583,8 +607,10 @@ courier_internal_open(const device_t *info, char_port_t *port, int instance)
     char nvr_name[40];
 
     courier_nvr_name(nvr_name, sizeof(nvr_name), 0);
-    /* The Sportster has no front panel, and which lamps its firmware lights is not known. */
-    char_courier_t *dev = courier_create(info, is_sportster(device_get_config_bios("firmware")) ? -1 : instance, nvr_name, 1);
+    /* The Sportster has no front panel, only a handset, if it has the ROM for that. */
+    if (is_sportster(device_get_config_bios("firmware")) && !rom_present(SPORTSTER_VI_ROM_VOICE))
+        instance = -1;
+    char_courier_t *dev = courier_create(info, instance, nvr_name, 1);
     courier_plug(dev, port);
 
     return dev;
