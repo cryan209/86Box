@@ -203,6 +203,7 @@ enum {
    names here start so do not look at their switches. */
 #define SPORTSTER_56K   "56k_"
 #define SPORTSTER_VOICE "voice_"
+#define SPORTSTER_MESSAGE "message_"
 
 #define SPORTSTER_FIRMWARE(text, id, file, bytes, dsp)                                         \
     { .name = text, .internal_name = id, .bios_type = BIOS_NORMAL, .files_no = 2,              \
@@ -219,9 +220,10 @@ enum {
           SPORTSTER_FIRMWARE("56K Fax, V.90 and x2, firmware 11.1.17", SPORTSTER_56K "v11_1_17", "fax56k_11_1_17.bin", 524288, SPORTSTER_ROM_DSP), \
           SPORTSTER_FIRMWARE("Voice 56000, x2, firmware 10.1.29", SPORTSTER_VOICE "v10_1_29", "voice56k_10_1_29.bin", 524288, MEGAHERTZ_ROM_DSP), \
           SPORTSTER_FIRMWARE("56K Voice, V.90, firmware 12.1.0", SPORTSTER_VOICE "v12_1_0", "voice56k_12_1_0.bin", 524288, MEGAHERTZ_ROM_DSP), \
+          SPORTSTER_FIRMWARE("MessagePlus (56K Message), V.90, firmware 12.1.12", SPORTSTER_MESSAGE "v12_1_12", "message56k_12_1_12.bin", 524288, SPORTSTER_ROM_DSP), \
           { .files_no = 0 } } }
 
-/* The voice modems have a socket for one, or a handset. Their loudspeaker and earpiece are
+/* The voice modems have a socket for one, or a handset, and the MessagePlus has it built in. Their loudspeaker and earpiece are
    always heard. */
 #define SPORTSTER_CONFIG_MICROPHONE                                                            \
     COURIER_CHECK("microphone", "Sound input as microphone")

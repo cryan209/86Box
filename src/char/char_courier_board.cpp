@@ -1269,7 +1269,7 @@ bool
 is_sportster(int model)
 {
     return (model == COURIER_MODEL_SPORTSTER) || (model == COURIER_MODEL_SPORTSTER_SI) || (model == COURIER_MODEL_SPORTSTER_56K)
-        || (model == COURIER_MODEL_SPORTSTER_VOICE);
+        || (model == COURIER_MODEL_SPORTSTER_VOICE) || (model == COURIER_MODEL_SPORTSTER_MESSAGE);
 }
 
 /* The ROM of the signal processor that goes with a model, empty if it is not there. */
@@ -1380,6 +1380,10 @@ struct courier_board_t {
     std::string             path; /* of the settings */
     std::vector<uint8_t>    saved;
     std::string             rom_path; /* of the flash, once the modem has rewritten it */
+    std::string             messages_path; /* of what an answering machine keeps, empty for others */
+    uint64_t                messages_changes = 0;
+    uint64_t                messages_saved   = 0;
+    int                     messages_still   = 0; /* ms since they last changed */
     size_t                  rom_size    = 0;
     int                     model       = -1;
     uint64_t                rom_changes = 0;
@@ -1534,6 +1538,30 @@ struct courier_board_t {
         lost    = false;
         unsaved = 0;
         std::copy_n(courier_settings(modem), saved.size(), saved.begin());
+    }
+
+    /* The greeting, messages and password. A message is written as it comes in, so this
+       waits until it is over. */
+    void save_messages(bool now)
+    {
+        uint64_t       changes;
+        const uint8_t *messages = courier_messages(modem, &changes);
+
+        if ((messages == nullptr) || (changes == messages_saved))
+            return;
+        if (changes != messages_changes) {
+            messages_changes = changes;
+            messages_still   = 0;
+        }
+        if (!now && (++messages_still < 1000))
+            return;
+        messages_saved = changes;
+        FILE *fp       = plat_fopen(messages_path.c_str(), "wb");
+        bool  written  = fp && (fwrite(messages, 1, COURIER_MESSAGES_SIZE, fp) == COURIER_MESSAGES_SIZE);
+        if (fp)
+            written = !fclose(fp) && written;
+        if (!written)
+            pclog("Courier: the messages could not be written to %s\n", messages_path.c_str());
     }
 
     /* New firmware takes minutes to arrive. What an update leaves half done is
@@ -1774,6 +1802,7 @@ struct courier_board_t {
         }
         save(false);
         save_rom(false);
+        save_messages(false);
         if (line && line->direct) {
             watch(bytes > 0);
             if (bytes || std::any_of(sound, sound + samples, [](int16_t s) { return s != 0; }))
@@ -1945,7 +1974,7 @@ courier_board_open(const char *firmware, const char *nvr_name, int internal, uns
     const int    model         = courier_rom_model(rom.data(), rom.size());
     const size_t settings_size = courier_settings_size(model);
     auto         dsp           = load_dsp(model);
-    const bool   talks         = add_voice_dsp(firmware, dsp) || (model == COURIER_MODEL_SPORTSTER_VOICE);
+    const bool   talks         = add_voice_dsp(firmware, dsp) || (model == COURIER_MODEL_SPORTSTER_VOICE) || (model == COURIER_MODEL_SPORTSTER_MESSAGE);
     auto         settings      = load(nvr_fopen(const_cast<char *>(nvr_name), const_cast<char *>("rb")), settings_size);
 
     if (rom.empty() || dsp.empty() || (model < 0))
@@ -1978,6 +2007,14 @@ courier_board_open(const char *firmware, const char *nvr_name, int internal, uns
     board->saved.assign(courier_settings(modem), courier_settings(modem) + settings_size);
     board->rom_path = nvr_path(const_cast<char *>(updated_name(nvr_name, firmware).c_str()));
     board->rom_size = rom.size();
+    if (model == COURIER_MODEL_SPORTSTER_MESSAGE) {
+        const std::string base(nvr_name);
+        const std::string name = base.substr(0, base.rfind('.')) + "_messages.bin";
+        const auto        kept = load(nvr_fopen(const_cast<char *>(name.c_str()), const_cast<char *>("rb")), COURIER_MESSAGES_SIZE);
+        if (!kept.empty())
+            courier_set_messages(modem, kept.data(), kept.size());
+        board->messages_path = nvr_path(const_cast<char *>(name.c_str()));
+    }
     board->model    = model;
     board->talks    = talks;
     if (line != nullptr) {
@@ -2029,6 +2066,7 @@ courier_board_close(courier_board_t *board)
     }
     board->save(true);
     board->save_rom(true);
+    board->save_messages(true);
     courier_free(board->modem);
     delete board;
 }

@@ -824,13 +824,14 @@ DeviceConfig::ConfigureDevice(const _device_ *device, int instance, Settings *se
         auto      *firmware = dc.findChild<QComboBox *>("firmware");
         const auto update   = [&dc, firmware, config] {
             const char *id    = config->bios[firmware->currentData().toInt()].internal_name;
-            const bool  looks = strncmp(id, SPORTSTER_56K, strlen(SPORTSTER_56K)) && strncmp(id, SPORTSTER_VOICE, strlen(SPORTSTER_VOICE));
+            const bool  talks = !strncmp(id, SPORTSTER_VOICE, strlen(SPORTSTER_VOICE)) || !strncmp(id, SPORTSTER_MESSAGE, strlen(SPORTSTER_MESSAGE));
+            const bool  looks = strncmp(id, SPORTSTER_56K, strlen(SPORTSTER_56K)) && !talks;
 
             for (const char *name : { "sw_dtr", "sw_numeric", "sw_quiet", "sw_noecho", "sw_noanswer", "sw_carrier", "sw_factory", "sw_dumb" })
                 if (auto *widget = dc.findChild<QWidget *>(name))
                     widget->setEnabled(looks);
             if (auto *widget = dc.findChild<QWidget *>("microphone"))
-                widget->setEnabled(!strncmp(id, SPORTSTER_VOICE, strlen(SPORTSTER_VOICE)));
+                widget->setEnabled(talks);
         };
         if (firmware) {
             connect(firmware, QOverload<int>::of(&QComboBox::currentIndexChanged), &dc, update);

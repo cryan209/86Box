@@ -533,7 +533,7 @@ courier_create(const device_t *info, int instance, const char *nvr_name, int int
     dev->speaker = sound_source_add_stream(I_NORMAL, courier_speaker, dev);
 
     dev->handset    = (instance >= 0) && !external && !courier;
-    dev->microphone = (dev->board != NULL) && (dev->handset || (external && !strncmp(version, SPORTSTER_VOICE, strlen(SPORTSTER_VOICE))))
+    dev->microphone = (dev->board != NULL) && (dev->handset || (external && (!strncmp(version, SPORTSTER_VOICE, strlen(SPORTSTER_VOICE)) || !strncmp(version, SPORTSTER_MESSAGE, strlen(SPORTSTER_MESSAGE)))))
         && device_get_config_int("microphone");
     if (dev->microphone) {
         sound_in_add_handler(courier_microphone, dev);
