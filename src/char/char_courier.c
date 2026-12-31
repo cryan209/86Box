@@ -25,9 +25,11 @@
  *                 drives itself: AA CD OH MR CS SYN ARQ NS from bit 0
  *            10   from the modem, a sample of what is on its speaker,
  *                 mu-law at 8000 Hz; none while the speaker is off
- *            11   from the modem, more of its lamps: B1 B2 HS from bit 0
+ *            11   from the modem, more of its lamps: B1 B2 HS and messages
+ *                 from bit 0
  *            12   to the modem, a sample from its microphone, as those of 10
  *            13   to the modem, whether its handset is up
+ *            14   to the modem, which of its buttons are down
  *
  * Authors: Cryan209
  *
@@ -65,6 +67,7 @@
 #define TAG_MORE_LAMPS  11
 #define TAG_MICROPHONE  12
 #define TAG_HANDSET     13
+#define TAG_BUTTONS     14
 
 #define WANT_LAMPS      1
 #define WANT_SPEAKER    2
@@ -118,6 +121,8 @@ typedef struct {
 
     int handset;          /* it has one */
     int handset_up;       /* as the modem was told */
+    int has_buttons;
+    int buttons;          /* that are down, as the modem was told */
     int microphone;       /* it has one */
     int microphone_sum;   /* of the samples that make up the next one */
     int microphone_count;
@@ -155,6 +160,15 @@ courier_handset_press(int port)
 {
     if ((courier_lamps_take(port) >= 0) && (atomic_load(&lamps_lit[port]) & COURIER_LAMPS_HANDSET))
         atomic_fetch_xor(&lamps_lit[port], COURIER_HANDSET_UP);
+}
+
+void
+courier_buttons_press(int port, int which)
+{
+    if ((port < 0) || (port >= SERIAL_MAX) || !atomic_load(&lamps_fitted[port]) || !(atomic_load(&lamps_lit[port]) & COURIER_LAMPS_MESSAGE))
+        return;
+    atomic_fetch_and(&lamps_lit[port], ~(COURIER_PRESS_BOTH << COURIER_LAMPS_BUTTONS));
+    atomic_fetch_or(&lamps_lit[port], which << COURIER_LAMPS_BUTTONS);
 }
 
 /* The lamps the firmware drives, in the order the cable carries them. */
@@ -246,6 +260,7 @@ courier_record(char_courier_t *dev, uint8_t tag, uint8_t val)
             lamps_set(dev, 1 << COURIER_LAMP_B1, val & 1);
             lamps_set(dev, 1 << COURIER_LAMP_B2, val & 2);
             lamps_set(dev, 1 << COURIER_LAMP_HS, val & 4);
+            lamps_set(dev, COURIER_MESSAGE_LIT, val & 8);
             break;
         case TAG_SPEAKER:
             /* Too far behind the modem, half of what is waiting goes. */
@@ -452,6 +467,14 @@ courier_board_timer(void *priv)
             courier_flush(dev);
         }
     }
+    if (dev->has_buttons) {
+        const int down = (atomic_load(&lamps_lit[dev->instance]) >> COURIER_LAMPS_BUTTONS) & COURIER_PRESS_BOTH;
+        if (down != dev->buttons) {
+            dev->buttons = down;
+            courier_queue(dev, TAG_BUTTONS, (uint8_t) down);
+            courier_flush(dev);
+        }
+    }
     courier_board_tick(dev->board);
 }
 
@@ -525,15 +548,18 @@ courier_create(const device_t *info, int instance, const char *nvr_name, int int
     dev->board    = courier_board_open(dev->firmware, nvr_name, internal, (courier || external) ? courier_switches() : 0, device_get_config_int("cable"),
                                        (line != COURIER_LINE_NONE) ? &settings : NULL);
 
+    const int message = external && !strncmp(version, SPORTSTER_MESSAGE, strlen(SPORTSTER_MESSAGE));
+    dev->has_buttons  = message && (instance >= 0);
     if (instance >= 0) {
-        atomic_store(&lamps_lit[instance], is_imodem(version) ? COURIER_LAMPS_ISDN : (external ? COURIER_LAMPS_SPORTSTER : (courier ? 0 : COURIER_LAMPS_HANDSET)));
+        atomic_store(&lamps_lit[instance], is_imodem(version) ? COURIER_LAMPS_ISDN :
+                     (external ? (COURIER_LAMPS_SPORTSTER | (message ? COURIER_LAMPS_MESSAGE : 0)) : (courier ? 0 : COURIER_LAMPS_HANDSET)));
         atomic_store(&lamps_fitted[instance], 1);
     }
 
     dev->speaker = sound_source_add_stream(I_NORMAL, courier_speaker, dev);
 
     dev->handset    = (instance >= 0) && !external && !courier;
-    dev->microphone = (dev->board != NULL) && (dev->handset || (external && (!strncmp(version, SPORTSTER_VOICE, strlen(SPORTSTER_VOICE)) || !strncmp(version, SPORTSTER_MESSAGE, strlen(SPORTSTER_MESSAGE)))))
+    dev->microphone = (dev->board != NULL) && (dev->handset || message || (external && !strncmp(version, SPORTSTER_VOICE, strlen(SPORTSTER_VOICE))))
         && device_get_config_int("microphone");
     if (dev->microphone) {
         sound_in_add_handler(courier_microphone, dev);

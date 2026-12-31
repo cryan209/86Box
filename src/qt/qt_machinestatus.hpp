@@ -33,10 +33,12 @@ public:
 
 signals:
     void clicked(QPoint);
+    void released();
     void doubleClicked(QPoint);
     void dropped(QString);
 
 protected:
+    void mouseReleaseEvent(QMouseEvent *) override { emit released(); }
 #if QT_VERSION >= QT_VERSION_CHECK(6, 0, 0)
     void mousePressEvent(QMouseEvent *event) override { emit clicked(event->globalPosition().toPoint()); }
     void mouseDoubleClickEvent(QMouseEvent *event) override { emit doubleClicked(event->globalPosition().toPoint()); }

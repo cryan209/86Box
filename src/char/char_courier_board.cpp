@@ -42,6 +42,7 @@
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 #include <vector>
 
 extern "C" {
@@ -1423,6 +1424,18 @@ struct courier_board_t {
     bool                talks    = false; /* it has a microphone and an earpiece */
     bool                speaking = false;
 
+    /* The MessagePlus's buttons. One is down for this long at least, in ms, and up for as long.
+       Of two together one is a little earlier, both ways, as with fingers: the firmware
+       ignores two that move at once. And it looks whether both are down after 200 ms. */
+    static constexpr int BUTTON_TIME  = 150;
+    static constexpr int BUTTON_FIRST = 30;
+    static constexpr int BUTTON_BOTH  = 300;
+    unsigned             buttons_held = 0; /* by the user, now */
+    unsigned             buttons_next = 0; /* pressed, but not on the modem yet */
+    unsigned             buttons_down = 0; /* on the modem */
+    unsigned             buttons_now  = 0; /* as it has them */
+    int                  buttons_time = 0; /* since that changed */
+
     /* For a line whose data need not go through the modems. Times in ms. */
     static constexpr int SETTLED = 1000;  /* after the CONNECT; with less, it is slow to see a carrier go */
     static constexpr int SILENT  = 5000;  /* the same if it does not say so, with ATQ1 */
@@ -1507,6 +1520,10 @@ struct courier_board_t {
         } else if (tag == 13) {
             microphone.clear();
             courier_set_handset(modem, val);
+        } else if (tag == 14) {
+            buttons_held = val;
+            if (val)
+                buttons_next = val;
         } else if ((tag >= 2) && (tag <= 8)) {
             format[tag - 2] = val;
             if ((tag == 4) || (tag == 8))
@@ -1729,6 +1746,28 @@ struct courier_board_t {
         }
     }
 
+    /* The buttons, for the next millisecond. */
+    void step_buttons()
+    {
+        buttons_time = std::min(buttons_time + 1, BUTTON_BOTH);
+        if (buttons_down != buttons_now) {
+            if (buttons_time < BUTTON_FIRST)
+                return;
+            buttons_now = buttons_down;
+        } else {
+            const bool both = buttons_down == (COURIER_BUTTON_UP | COURIER_BUTTON_DOWN);
+            if ((buttons_time < (both ? BUTTON_BOTH : BUTTON_TIME)) || (buttons_down && buttons_held))
+                return;
+            if (!buttons_down && !buttons_next)
+                return;
+            const unsigned before = buttons_down;
+            buttons_down = before ? 0 : std::exchange(buttons_next, 0u);
+            buttons_now  = ((before | buttons_down) == (COURIER_BUTTON_UP | COURIER_BUTTON_DOWN)) ? COURIER_BUTTON_UP : buttons_down;
+        }
+        buttons_time = 0;
+        courier_set_buttons(modem, buttons_now);
+    }
+
     /* The Sportsters' microphone, for the next millisecond. */
     void listen()
     {
@@ -1780,6 +1819,7 @@ struct courier_board_t {
         }
         if (talks)
             listen();
+        step_buttons();
         courier_run(modem, 1000);
         if (!failed) {
             courier_stats_t stats;

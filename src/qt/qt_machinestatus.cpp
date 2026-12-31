@@ -72,6 +72,7 @@ extern int          is_dynarec_active(void);
 #include "qt_pccard_menu.hpp"
 
 #include <array>
+#include <iterator>
 #include <vector>
 
 extern MainWindow *main_window;
@@ -380,17 +381,42 @@ static const std::vector<int> courierIsdnPanel = { COURIER_LAMP_B1, COURIER_LAMP
 static const std::vector<int> sportsterPanel   = { COURIER_LAMP_AA, COURIER_LAMP_CD, COURIER_LAMP_RD, COURIER_LAMP_SD, COURIER_LAMP_TR, COURIER_LAMP_CS,
                                                    COURIER_LAMP_ARQ };
 
+static const std::vector<int> &
+courierPanelLamps(int lamps)
+{
+    return (lamps & COURIER_LAMPS_ISDN) ? courierIsdnPanel : ((lamps & COURIER_LAMPS_SPORTSTER) ? sportsterPanel : courierPanel);
+}
+
+static int
+courierLampWidth(int lamp)
+{
+    return (strlen(courierLampNames[lamp]) > 2) ? 21 : 14; /* three letters are wider */
+}
+
+/* The MessagePlus's buttons follow its lamps. The last is for both together, which one mouse
+   cannot do otherwise. */
+static const int     courierButtons[]   = { COURIER_PRESS_DOWN, COURIER_PRESS_UP, COURIER_PRESS_BOTH };
+static constexpr int courierButtonWidth = 16;
+
+/* The one at a place on the panel. */
+static int
+courierButtonAt(int lamps, int x)
+{
+    for (int i : courierPanelLamps(lamps))
+        x -= courierLampWidth(i);
+    if (!(lamps & COURIER_LAMPS_MESSAGE) || (x < 0) || (x >= courierButtonWidth * int(std::size(courierButtons))))
+        return COURIER_PRESS_NONE;
+    return courierButtons[x / courierButtonWidth];
+}
+
 /* The front panel of a Courier modem: a row of red lamps over their names.
    They are drawn at the screen's own resolution, or the names would be too
    small to read. */
 static QPixmap
 courierLampsPixmap(int lamps, qreal scale, const QColor &text)
 {
-    constexpr int narrow = 14;
-    constexpr int wide   = 21; /* three letters */
-    const auto    width  = [](int i) { return (strlen(courierLampNames[i]) > 2) ? wide : narrow; };
-    const auto   &panel  = (lamps & COURIER_LAMPS_ISDN) ? courierIsdnPanel : ((lamps & COURIER_LAMPS_SPORTSTER) ? sportsterPanel : courierPanel);
-    int           total  = 0;
+    const auto &panel = courierPanelLamps(lamps);
+    int         total = (lamps & COURIER_LAMPS_MESSAGE) ? courierButtonWidth * int(std::size(courierButtons)) : 0;
 
     if (lamps & COURIER_LAMPS_HANDSET) {
         /* A telephone, with its handset tilted while it is up. */
@@ -417,7 +443,7 @@ courierLampsPixmap(int lamps, qreal scale, const QColor &text)
     }
 
     for (int i : panel)
-        total += width(i);
+        total += courierLampWidth(i);
 
     QPixmap pixmap(QSize(total, pixmap_size.height()) * scale);
     pixmap.setDevicePixelRatio(scale);
@@ -430,13 +456,40 @@ courierLampsPixmap(int lamps, qreal scale, const QColor &text)
 
     int x = 0;
     for (int i : panel) {
-        const int  w  = width(i);
-        const bool on = lamps & (1 << i);
+        const int  w     = courierLampWidth(i);
+        const bool on    = lamps & (1 << i);
+        const bool green = (i == COURIER_LAMP_ARQ) && (lamps & COURIER_MESSAGE_LIT);
 
-        painter.fillRect(QRect(x + (w - 8) / 2, 1, 8, 4), on ? QColor(0xff, 0x30, 0x20) : QColor(0x50, 0x18, 0x14));
+        painter.fillRect(QRect(x + (w - 8) / 2, 1, 8, 4),
+                         green ? (on ? QColor(0xff, 0xb0, 0x20) : QColor(0x30, 0xe0, 0x40)) : (on ? QColor(0xff, 0x30, 0x20) : QColor(0x50, 0x18, 0x14)));
         painter.setPen(text);
         painter.drawText(QRect(x, 6, w, 10), Qt::AlignCenter, courierLampNames[i]);
         x += w;
+    }
+
+    if (lamps & COURIER_LAMPS_MESSAGE) {
+        const int held = (lamps >> COURIER_LAMPS_BUTTONS) & COURIER_PRESS_BOTH;
+
+        painter.setRenderHint(QPainter::Antialiasing);
+        for (int which : courierButtons) {
+            const bool    down  = held == which;
+            const QPointF c     = QPointF(x + courierButtonWidth / 2.0, 8);
+            QColor        frame = text;
+
+            frame.setAlphaF(0.5);
+            painter.setPen(QPen(frame, 1));
+            painter.setBrush(down ? QBrush(text) : QBrush(Qt::NoBrush));
+            painter.drawRoundedRect(QRectF(x + 1.5, 1.5, courierButtonWidth - 3, 13), 2, 2);
+            painter.setPen(Qt::NoPen);
+            painter.setBrush((down && (text.lightness() > 127)) ? QColor(Qt::black) : (down ? QColor(Qt::white) : text));
+            if (which == COURIER_PRESS_BOTH)
+                painter.drawPolygon(QPolygonF({ c + QPointF(-2.5, -3.5), c + QPointF(3.5, 0), c + QPointF(-2.5, 3.5) }));
+            else {
+                const int up = (which == COURIER_PRESS_UP) ? -1 : 1;
+                painter.drawPolygon(QPolygonF({ c + QPointF(-3.5, -2.5 * up), c + QPointF(3.5, -2.5 * up), c + QPointF(0, 3 * up) }));
+            }
+            x += courierButtonWidth;
+        }
     }
 
     return pixmap;
@@ -660,6 +713,10 @@ struct MachineStatus::States {
             tip += QStringLiteral("\n") + tr("The modem's ROM files are missing");
         else if (lamps & COURIER_LAMPS_HANDSET)
             tip += QStringLiteral("\n") + ((lamps & COURIER_HANDSET_UP) ? tr("Click to put it down") : tr("Click to pick it up"));
+        else if (lamps & COURIER_LAMPS_MESSAGE)
+            tip += QStringLiteral("\n") + tr("ARQ is green while it takes messages, and blinks once for each new one")
+                + QStringLiteral("\n") + tr("The arrows are the volume, or the messages while they play")
+                + QStringLiteral("\n") + tr("The last button plays the messages, or stops them");
         if (lamps & COURIER_LAMPS_ONLINE)
             switch ((lamps >> COURIER_LAMPS_ACCOUNT) & 7) {
                 case COURIER_ACCOUNT_TRYING:
@@ -1548,7 +1605,15 @@ MachineStatus::refresh(QStatusBar *sbar)
         if (lamps < 0)
             continue;
         d->courier_lamps[i] = std::make_unique<ClickableLabel>();
-        connect(d->courier_lamps[i].get(), &ClickableLabel::clicked, this, [i] { courier_handset_press(i); });
+        courier_buttons_press(i, COURIER_PRESS_NONE); /* one may have been held on the label before */
+        auto *label = d->courier_lamps[i].get();
+        auto  press = [this, i, label](QPoint pos) {
+            courier_buttons_press(i, courierButtonAt(d->courier_lamps_shown[i], label->mapFromGlobal(pos).x()));
+        };
+        connect(label, &ClickableLabel::clicked, this, [i] { courier_handset_press(i); });
+        connect(label, &ClickableLabel::clicked, this, press);
+        connect(label, &ClickableLabel::doubleClicked, this, press); /* the second of two quick ones */
+        connect(label, &ClickableLabel::released, this, [i] { courier_buttons_press(i, COURIER_PRESS_NONE); });
         sbar->addWidget(d->courier_lamps[i].get());
         d->showCourierLamps(i, lamps);
     }

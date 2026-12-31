@@ -68,6 +68,18 @@ enum {
 #define COURIER_LAMPS_HANDSET   0x40000
 #define COURIER_HANDSET_UP      0x80000
 
+/* The MessagePlus has two buttons beside its lamps, and the one of ARQ can be green as well:
+   whether that is lit, and from this bit up which buttons are held down. */
+#define COURIER_LAMPS_MESSAGE   0x1000000
+#define COURIER_MESSAGE_LIT     0x800000
+#define COURIER_LAMPS_BUTTONS   25
+enum {
+    COURIER_PRESS_NONE = 0, /* the same as the library's */
+    COURIER_PRESS_UP,
+    COURIER_PRESS_DOWN,
+    COURIER_PRESS_BOTH
+};
+
 /* And from this bit up, how its account with a SIP server is. */
 #define COURIER_LAMPS_ACCOUNT 20
 enum {
@@ -101,6 +113,9 @@ extern int courier_lamps_take(int port);
 
 /* Lifts the handset of the modem on that port, or puts it down. Any thread. */
 extern void courier_handset_press(int port);
+
+/* Holds down buttons of the modem on that port, COURIER_PRESS_*, or lets them go. Any thread. */
+extern void courier_buttons_press(int port, int which);
 
 #ifdef EMU_CHAR_H
 extern const device_t courier_isa_device;
