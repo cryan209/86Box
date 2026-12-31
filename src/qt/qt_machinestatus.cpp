@@ -376,6 +376,10 @@ static const std::vector<int> courierPanel     = { COURIER_LAMP_HS, COURIER_LAMP
 static const std::vector<int> courierIsdnPanel = { COURIER_LAMP_B1, COURIER_LAMP_B2, COURIER_LAMP_AA, COURIER_LAMP_CD, COURIER_LAMP_NS, COURIER_LAMP_RD,
                                                    COURIER_LAMP_SD, COURIER_LAMP_TR, COURIER_LAMP_MR, COURIER_LAMP_RS, COURIER_LAMP_CS, COURIER_LAMP_ARQ };
 
+/* The order here is a guess. */
+static const std::vector<int> sportsterPanel   = { COURIER_LAMP_AA, COURIER_LAMP_CD, COURIER_LAMP_RD, COURIER_LAMP_SD, COURIER_LAMP_TR, COURIER_LAMP_CS,
+                                                   COURIER_LAMP_ARQ };
+
 /* The front panel of a Courier modem: a row of red lamps over their names.
    They are drawn at the screen's own resolution, or the names would be too
    small to read. */
@@ -385,7 +389,7 @@ courierLampsPixmap(int lamps, qreal scale, const QColor &text)
     constexpr int narrow = 14;
     constexpr int wide   = 21; /* three letters */
     const auto    width  = [](int i) { return (strlen(courierLampNames[i]) > 2) ? wide : narrow; };
-    const auto   &panel  = (lamps & COURIER_LAMPS_ISDN) ? courierIsdnPanel : courierPanel;
+    const auto   &panel  = (lamps & COURIER_LAMPS_ISDN) ? courierIsdnPanel : ((lamps & COURIER_LAMPS_SPORTSTER) ? sportsterPanel : courierPanel);
     int           total  = 0;
 
     for (int i : panel)
@@ -625,7 +629,8 @@ struct MachineStatus::States {
         courier_lamps_shown[port] = lamps;
         label->setPixmap(courierLampsPixmap(lamps, label->devicePixelRatioF(), label->palette().color(QPalette::WindowText)));
 
-        QString tip = (port == (SERIAL_MAX - 1)) ? tr("Courier modem (ISA)") : tr("Courier modem (COM%1)").arg(port + 1);
+        QString tip = (port == (SERIAL_MAX - 1)) ? tr("Courier modem (ISA)")
+            : ((lamps & COURIER_LAMPS_SPORTSTER) ? tr("Sportster modem (COM%1)") : tr("Courier modem (COM%1)")).arg(port + 1);
         if (!(lamps & COURIER_LAMPS_ONLINE))
             tip += QStringLiteral("\n") + tr("The modem's ROM files are missing");
         else

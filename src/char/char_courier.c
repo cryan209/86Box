@@ -26,6 +26,7 @@
  *            10   from the modem, a sample of what is on its speaker,
  *                 mu-law at 8000 Hz; none while the speaker is off
  *            11   from the modem, more of its lamps: B1 B2 HS from bit 0
+ *            12   to the modem, a sample from its microphone, as those of 10
  *
  * Authors: Cryan209
  *
@@ -47,7 +48,8 @@
 #include <86box/timer.h>
 
 /* device_t's local */
-#define COURIER_IS_HST  1
+#define COURIER_IS_HST       1
+#define COURIER_IS_SPORTSTER 2 /* an external one */
 
 #define TAG_DATA        0
 #define TAG_LINES       1
@@ -58,6 +60,7 @@
 #define TAG_LAMPS       9
 #define TAG_SPEAKER     10
 #define TAG_MORE_LAMPS  11
+#define TAG_MICROPHONE  12
 
 #define WANT_LAMPS      1
 #define WANT_SPEAKER    2
@@ -108,6 +111,11 @@ typedef struct {
     int      speaker_wait;
     double   speaker_pos;     /* between speaker_near[1] and [2] */
     double   speaker_near[4]; /* the samples around the one to play */
+
+    int microphone;       /* it has one */
+    int microphone_sum;   /* of the samples that make up the next one */
+    int microphone_count;
+    int microphone_pos;
 } char_courier_t;
 
 /* Read by the user interface. */
@@ -379,6 +387,42 @@ courier_speaker(int32_t *buffer, uint16_t len, void *priv)
     }
 }
 
+static uint8_t
+ulaw_encode(int val)
+{
+    const int sign = (val < 0) ? 0x80 : 0;
+    int       top  = 7;
+
+    val = MIN(abs(val), 32635) + 0x84;
+    while ((top > 0) && !(val & (0x80 << top)))
+        top--;
+    return (uint8_t) ~(sign | (top << 4) | ((val >> (top + 3)) & 0x0f));
+}
+
+/* What the sound input has for the microphone, both channels as one. */
+static void
+courier_microphone(int16_t *buffer, int len, void *priv)
+{
+    char_courier_t *dev  = (char_courier_t *) priv;
+    int             rate = sound_backend_input_get_rate();
+
+    if (rate <= 0)
+        rate = SOUND_FREQ;
+
+    for (int i = 0; i < len; i++) {
+        dev->microphone_sum += (buffer[i << 1] + buffer[(i << 1) + 1]) / 2;
+        dev->microphone_count++;
+        dev->microphone_pos += SPEAKER_RATE;
+        if (dev->microphone_pos >= rate) {
+            dev->microphone_pos -= rate;
+            courier_queue(dev, TAG_MICROPHONE, ulaw_encode(dev->microphone_sum / dev->microphone_count));
+            dev->microphone_sum   = 0;
+            dev->microphone_count = 0;
+        }
+    }
+    courier_flush(dev);
+}
+
 static void
 courier_board_timer(void *priv)
 {
@@ -439,7 +483,8 @@ courier_create(const device_t *info, int instance, const char *nvr_name, int int
 
     const int   line    = device_get_config_int("line");
     const char *version = device_get_config_bios("firmware");
-    const int   courier = !is_sportster(version); /* which has options that a Sportster does not */
+    const int   external = info->local == COURIER_IS_SPORTSTER;
+    const int   courier  = !external && !is_sportster(version); /* which has options that a Sportster does not */
     const courier_line_t settings = {
         .number   = device_get_config_string("number"),
         .internet = (line == COURIER_LINE_OUTSIDE) ? device_get_config_string("internet_number") : NULL,
@@ -454,15 +499,22 @@ courier_create(const device_t *info, int instance, const char *nvr_name, int int
         .sip_alaw     = device_get_config_int("sip_law")
     };
     dev->firmware = device_get_bios_file(info, version, 0);
-    dev->board    = courier_board_open(dev->firmware, nvr_name, internal, courier ? courier_switches() : 0, device_get_config_int("cable"),
+    dev->board    = courier_board_open(dev->firmware, nvr_name, internal, (courier || external) ? courier_switches() : 0, device_get_config_int("cable"),
                                        (line != COURIER_LINE_NONE) ? &settings : NULL);
 
     if (instance >= 0) {
-        atomic_store(&lamps_lit[instance], is_imodem(version) ? COURIER_LAMPS_ISDN : 0);
+        atomic_store(&lamps_lit[instance], is_imodem(version) ? COURIER_LAMPS_ISDN : (external ? COURIER_LAMPS_SPORTSTER : 0));
         atomic_store(&lamps_fitted[instance], 1);
     }
 
     dev->speaker = sound_source_add_stream(I_NORMAL, courier_speaker, dev);
+
+    dev->microphone = external && (dev->board != NULL) && !strncmp(version, SPORTSTER_VOICE, strlen(SPORTSTER_VOICE))
+        && device_get_config_int("microphone");
+    if (dev->microphone) {
+        sound_in_add_handler(courier_microphone, dev);
+        sound_in_start_input();
+    }
 
     return dev;
 }
@@ -487,6 +539,10 @@ courier_close(void *priv)
     if (dev->instance >= 0)
         atomic_store(&lamps_fitted[dev->instance], 0);
     sound_source_remove(dev->speaker);
+    if (dev->microphone) {
+        sound_in_stop_input();
+        sound_in_remove_handler(courier_microphone, dev);
+    }
     if (dev->board != NULL) {
         timer_stop(&dev->timer);
         courier_board_close(dev->board);
@@ -552,10 +608,12 @@ courier_card_open(const device_t *info, char_port_t *port, const char *nvr_name)
 static void *
 char_courier_init(const device_t *info)
 {
-    char nvr_name[40];
+    char nvr_name[64];
 
     if (info->local == COURIER_IS_HST)
         snprintf(nvr_name, sizeof(nvr_name), "courier_com%i_hst.nvr", device_get_instance());
+    else if (info->local == COURIER_IS_SPORTSTER) /* each lays them out in its own way */
+        snprintf(nvr_name, sizeof(nvr_name), "sportster_com%i_%s.nvr", device_get_instance(), device_get_config_bios("firmware"));
     else
         courier_nvr_name(nvr_name, sizeof(nvr_name), device_get_instance());
     char_courier_t *dev = courier_create(info, device_get_instance() - 1, nvr_name, 0);
@@ -582,6 +640,15 @@ static const device_config_t char_courier_hst_config[] = {
     COURIER_CONFIG_LINE,
     COURIER_CONFIG_NUMBER("5550104"),
     COURIER_CONFIG_SWITCHES,
+    COURIER_CONFIG_CALLS
+};
+
+static const device_config_t char_sportster_config[] = {
+    SPORTSTER_FIRMWARE_CONFIG,
+    COURIER_CONFIG_LINE,
+    COURIER_CONFIG_NUMBER("5550105"),
+    SPORTSTER_CONFIG_MICROPHONE,
+    SPORTSTER_CONFIG_SWITCHES,
     COURIER_CONFIG_CALLS
 };
 // clang-format on
@@ -613,4 +680,19 @@ const device_t char_courier_hst_com_device = {
     .speed_changed = NULL,
     .force_redraw  = NULL,
     .config        = char_courier_hst_config
+};
+
+/* The external Sportsters, fax and voice, from 33600 to V.90. */
+const device_t char_sportster_com_device = {
+    .name          = "US Robotics Sportster",
+    .internal_name = "sportster",
+    .flags         = DEVICE_COM | DEVICE_HOTPLUG,
+    .local         = COURIER_IS_SPORTSTER,
+    .init          = char_courier_init,
+    .close         = courier_close,
+    .reset         = NULL,
+    .available     = NULL,
+    .speed_changed = NULL,
+    .force_redraw  = NULL,
+    .config        = char_sportster_config
 };

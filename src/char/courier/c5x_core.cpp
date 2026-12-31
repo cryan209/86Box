@@ -82,9 +82,9 @@ static uint16_t ac01_output_sample(uint16_t sample, uint8_t register4)
 }
 
 C5xCore::C5xCore(Model model)
-    : m_rom_words(model == Model::C53 ? 0x4000 : model == Model::C52 ? 0x1000 : 0x2000),
+    : m_rom_words(model == Model::SPORTSTER ? 0x4d36 : model == Model::C53 ? 0x4000 : model == Model::C52 ? 0x1000 : 0x2000),
       m_saram_program_first(model == Model::C53 ? 0x4000 : 0x2000),
-      m_saram_words(model == Model::C53 ? 0x0c00 : model == Model::C52 ? 0 : 0x0400)
+      m_saram_words(model == Model::C53 ? 0x0c00 : model == Model::C52 || model == Model::SPORTSTER ? 0 : 0x0400)
 {
     // Courier external RAM wiring is a board setting, not a C53 property.
     if (model != Model::C51) set_shared_window(0xffff, 0);
@@ -175,6 +175,8 @@ void C5xCore::reset()
         m_codec.nominal_mclk_hz = nominal_mclk;
         m_codec.mclk_hz = nominal_mclk;
         m_line_frame_period = AC01_POWERUP_FRAME_PERIOD_CYCLES;
+        m_codecs_split = false;
+        m_slave_due = SLAVE_IDLE;
     }
     // Both wait-state registers come out of reset at maximum.
     m_pdwsr = m_iowsr = 0xffff; m_cwsr = 0x000e;
@@ -394,8 +396,10 @@ void C5xCore::codec_apply_asic_timing(uint16_t word)
     }
     // Each firmware rate-table row states the codec clock twice, as mixed
     // numbers. Ports 0x68/0x69 divide the 40.32 MHz oscillator by
-    // (w0 - 1) + hi(w1) / (lo(w1) + 1); ports 0x6b/0x6c give the same clock as
-    // a multiple of 24 kHz, of which this word is only the whole part. With
+    // (w0 - 1) + hi(w1) / (lo(w1) + 1) on desktops. The PCMCIA table's
+    // integer words are one less at the same rates, so it uses w0 without
+    // the subtraction. Ports 0x6b/0x6c give the same clock as a multiple of
+    // 24 kHz, of which this word is only the whole part. With
     // the row's B divider the first gives exactly three times the V.34 symbol
     // rate in all six rows; the whole part alone is up to 0.35% slow.
     const uint16_t whole = m_io[0x68], fraction = m_io[0x69];
@@ -403,7 +407,7 @@ void C5xCore::codec_apply_asic_timing(uint16_t word)
     if (whole > 1 && whole <= 0xff && fraction != 0xffff) {
         const uint64_t parts = (fraction & 0xff) + 1;
         numerator = ASIC_CODEC_BASE_DIVISOR * parts;
-        denominator = (whole - 1) * parts + (fraction >> 8);
+        denominator = (whole - (m_asic_codec_direct_divider ? 0 : 1)) * parts + (fraction >> 8);
     }
     m_codec.mclk_hz = uint32_t(
         (uint64_t(m_codec.nominal_mclk_hz) * numerator + denominator / 2) / denominator);
@@ -500,6 +504,15 @@ void C5xCore::codec_apply_register(uint16_t word)
     m_codec.registers[address] = word & 0xff;
     ++m_codec.register_writes;
     if (address == 1 || address == 2) codec_recompute_rate();
+    // Datasheet 2.13.2: with this, the last register, the slave's frames move away from
+    // the master's, and from then on each has its own words. 1 to 17 are not allowed.
+    if (address == 7 && m_slave_convert && !m_codecs_split && m_codec.registers[8] >= 2 && m_codec.registers[7] > 17) {
+        m_slave = m_codec;
+        m_slave.dac_sample = 0;
+        m_slave.secondary_now = m_slave.secondary_due = m_slave.readback_armed = false;
+        m_codecs_split = true;
+        m_slave_due = SLAVE_IDLE;
+    }
     if (address == 6 && (word & 0x02)) {
         // Software reset returns every register to its power-up value and
         // clears itself.
@@ -509,13 +522,67 @@ void C5xCore::codec_apply_register(uint16_t word)
         m_event_deadline = 0;
         m_codec.nominal_mclk_hz = nominal_mclk;
         m_codec.mclk_hz = mclk;
+        m_codecs_split = false;
+        m_slave_due = SLAVE_IDLE;
     }
+}
+
+// With two codecs, the frame sync of one of them: what DXR holds goes to that one, and
+// DRR gets its answer. The order is master, slave and, if a primary word asked for it, the
+// same again for registers, half a period later (datasheet figure 2-2).
+void C5xCore::split_frame(bool slave, bool secondary)
+{
+    Ac01 &codec = slave ? m_slave : m_codec;
+    const uint16_t word = m_serial.dxr;
+    const uint64_t delay = uint64_t(m_codec.registers[7]) * 4 * C5X_CLOCK_HZ / m_codec.mclk_hz; // in shift clocks, MCLK/4
+    m_event_deadline = 0;
+    if (secondary) {
+        if (!slave) {
+            codec_apply_register(word); // a reset joins the two again
+            codec_frame(true);
+            if (m_codecs_split && m_slave.secondary_now) {
+                m_slave_due = SLAVE_SECONDARY;
+                m_slave_cycle = m_cycles + delay;
+            }
+            return;
+        }
+        codec.secondary_now = false;
+        const unsigned address = (word >> 8) & 0x1f;
+        uint16_t answer = 0;
+        if (address && address <= 8) {
+            if (word & 0x2000) answer = codec.registers[address] & 0xff;
+            else codec.registers[address] = word & 0xff;
+        }
+        m_serial.drr = answer;
+    } else {
+        const bool request = (word & 3) == 3;
+        codec.dac_sample = ac01_output_sample(uint16_t(word & 0xfffc), codec.registers[4]);
+        if (!slave) {
+            ++m_codec.primary_frames;
+            codec_frame(false);
+            m_serial.drr &= 0xfffc;
+            m_slave_due = SLAVE_PRIMARY;
+            m_slave_cycle = m_cycles + delay;
+            if (request) {
+                m_codec.secondary_due = true;
+                m_codec.secondary_cycle = m_cycles + m_line_frame_period / 2;
+            }
+            return;
+        }
+        codec.secondary_now = request;
+        const int16_t heard = m_slave_convert(int16_t(codec.dac_sample));
+        m_serial.drr = uint16_t((ac01_input_sample(uint16_t(heard), codec.registers[4]) & 0xfffc) | 1); // the slave's mark
+    }
+    m_ifr |= 1u << 2; // FS is on this pin too, see codec_frame
+    m_codec.rx_ready = true;
+    m_codec.tx_ready = true;
 }
 
 // A word the DSP wrote to DXR. Which kind of frame it is was decided by the
 // previous frame's two control bits, not by where the write came from.
 void C5xCore::codec_transmit(uint16_t word)
 {
+    if (m_codecs_split) return; // split_frame takes it when its turn comes
     const bool secondary = m_codec.secondary_now
         || (!m_si3034_codec && (m_codec.registers[6] & 0x04));
     m_codec.secondary_now = false;
@@ -676,6 +743,9 @@ void C5xCore::codec_frame(bool secondary)
     // SDI comes back on SDO about 0.9 dB down. The 3453's &T1 and &T8 use it.
     if (m_si3034_codec && (m_codec.registers[6] & 0x18) == 0x10 && m_codec.rate_programmed)
         sample = uint16_t(int16_t(std::lround(int16_t(m_codec.dac_sample) * std::pow(10.0, -0.9 / 20))));
+    if (m_si3034_codec && m_si_ring_data && !(m_codec.registers[6] & 0x10) && !m_si_off_hook && !(m_codec.registers[5] & 8))
+        sample = m_si_ring_polarity > 0 ? 0x7fff
+            : (m_codec.registers[18] & 2) && !m_si_ring_polarity ? 1228 : 0x8000;
     ++m_codec.frames_clocked;
     m_codec.tx_ready = true;   // DXR has gone to the shift register
     m_serial.drr = sample;
@@ -2223,9 +2293,17 @@ void C5xCore::step_events()
         if (m_si3034_codec && (m_serial.spc & (SPC_XRST | SPC_RRST)))
             si3034_serial_frame(true);
         else {
-            codec_frame(true);
+            if (m_codecs_split) split_frame(false, true);
+            else codec_frame(true);
             serial_frame_interrupt();
         }
+        return;
+    }
+    if (m_slave_due != SLAVE_IDLE && m_cycles >= m_slave_cycle) {
+        const bool secondary = m_slave_due == SLAVE_SECONDARY;
+        m_slave_due = SLAVE_IDLE;
+        split_frame(true, secondary);
+        serial_frame_interrupt();
         return;
     }
     if (m_line_frame_irq >= 0 && m_cycles >= m_line_frame_next_cycle) {
@@ -2267,7 +2345,8 @@ void C5xCore::step_events()
             if (m_si3034_codec && (m_serial.spc & (SPC_XRST | SPC_RRST)))
                 si3034_serial_frame(false);
             else {
-                codec_frame(false);
+                if (m_codecs_split) split_frame(false, false);
+                else codec_frame(false);
                 serial_frame_interrupt();
             }
             return;
@@ -2368,6 +2447,7 @@ bool C5xCore::event_due() const
         || (m_si3034_codec && m_codec.receive_due && m_cycles >= m_codec.receive_cycle)
         || (m_rom_codec && m_line_frame_irq >= 0 && m_codec.secondary_due
             && m_cycles >= m_codec.secondary_cycle)
+        || (m_slave_due != SLAVE_IDLE && m_cycles >= m_slave_cycle)
         || (m_line_frame_irq >= 0 && m_cycles >= m_line_frame_next_cycle);
 }
 
@@ -2399,6 +2479,8 @@ void C5xCore::refresh_event_deadline()
         deadline = std::min(deadline, m_codec.receive_cycle);
     if (m_rom_codec && m_line_frame_irq >= 0 && m_codec.secondary_due)
         deadline = std::min(deadline, m_codec.secondary_cycle);
+    if (m_slave_due != SLAVE_IDLE)
+        deadline = std::min(deadline, m_slave_cycle);
     if (m_line_frame_irq >= 0)
         deadline = std::min(deadline, m_line_frame_next_cycle);
     m_event_deadline = deadline;
@@ -2476,6 +2558,8 @@ void C5xCore::run_cycles(uint64_t cycle_limit, bool yield_on_pcm_frame)
                 && m_codec.secondary_cycle > m_cycles)
                 distance = std::min(distance,
                     m_codec.secondary_cycle - m_cycles);
+            if (m_slave_due != SLAVE_IDLE && m_slave_cycle > m_cycles)
+                distance = std::min(distance, m_slave_cycle - m_cycles);
             if (m_si3034_codec && m_codec.receive_due
                 && m_codec.receive_cycle > m_cycles)
                 distance = std::min(distance, m_codec.receive_cycle - m_cycles);

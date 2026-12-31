@@ -1264,14 +1264,24 @@ is_card(int model)
     return (model == COURIER_MODEL_MEGAHERTZ) || (model == COURIER_MODEL_XJ1560);
 }
 
+/* An external Sportster. */
+bool
+is_sportster(int model)
+{
+    return (model == COURIER_MODEL_SPORTSTER) || (model == COURIER_MODEL_SPORTSTER_SI) || (model == COURIER_MODEL_SPORTSTER_56K)
+        || (model == COURIER_MODEL_SPORTSTER_VOICE);
+}
+
 /* The ROM of the signal processor that goes with a model, empty if it is not there. */
 std::vector<uint8_t>
 load_dsp(int model)
 {
     const auto from = [](const char *name, size_t size) { return load(rom_fopen(name, const_cast<char *>("rb")), size); };
 
+    if (is_sportster(model) && (model != COURIER_MODEL_SPORTSTER_VOICE))
+        return from(SPORTSTER_ROM_DSP, COURIER_SPORTSTER_DSP_ROM_SIZE);
     if (model != COURIER_MODEL_HST)
-        return from(is_card(model) ? MEGAHERTZ_ROM_DSP : COURIER_ROM_DSP, COURIER_DSP_ROM_SIZE);
+        return from((is_card(model) || is_sportster(model)) ? MEGAHERTZ_ROM_DSP : COURIER_ROM_DSP, COURIER_DSP_ROM_SIZE);
 
     const auto           low  = from(COURIER_HST_ROM_DSP_LOW, COURIER_HST_DSP_ROM_SIZE / 2);
     const auto           high = from(COURIER_HST_ROM_DSP_HIGH, COURIER_HST_DSP_ROM_SIZE / 2);
@@ -1324,6 +1334,15 @@ ulaw_encode(int sample)
     while ((top > 0) && !(value & (0x80 << top)))
         top--;
     return uint8_t(~(sign | (top << 4) | ((value >> (top + 3)) & 0x0f)));
+}
+
+int16_t
+ulaw_decode(uint8_t val)
+{
+    const int inv    = uint8_t(~val);
+    const int linear = ((((inv & 0x0f) << 3) + 0x84) << ((inv >> 4) & 0x07)) - 0x84;
+
+    return int16_t((inv & 0x80) ? -linear : linear);
 }
 
 } // namespace
@@ -1381,6 +1400,11 @@ struct courier_board_t {
     unsigned lamps   = ~0u;
     bool     ringing = false;
     int      silence = 0; /* samples */
+
+    /* The sound input comes in blocks: this much of it waits, in samples, for a late one. */
+    static constexpr size_t MICROPHONE_LAG = 30 * BLOCK;
+    std::deque<int16_t> microphone;
+    bool                speaking = false;
 
     /* For a line whose data need not go through the modems. Times in ms. */
     static constexpr int SETTLED = 1000;  /* after the CONNECT; with less, it is slow to see a carrier go */
@@ -1459,7 +1483,11 @@ struct courier_board_t {
             signals = val;
             set_signals();
         }
-        else if ((tag >= 2) && (tag <= 8)) {
+        else if (tag == 12) {
+            microphone.push_back(ulaw_decode(val));
+            if (microphone.size() > 8 * MICROPHONE_LAG)
+                microphone.erase(microphone.begin(), microphone.end() - MICROPHONE_LAG);
+        } else if ((tag >= 2) && (tag <= 8)) {
             format[tag - 2] = val;
             if ((tag == 4) || (tag == 8))
                 courier_set_line(modem, speed = format[3] | (format[4] << 8) | (format[5] << 16) | (uint32_t(format[6]) << 24),
@@ -1512,7 +1540,7 @@ struct courier_board_t {
         const auto finished = [&] {
             if (imodem)
                 return courier_rom_whole(rom, rom_size) != 0;
-            return !is_card(model) && (rom_size == COURIER_ROM_SIZE) && ((rom[0x77ffe] & rom[0x77fff]) != 0xff) && (rom[0x7fff0] != 0xff);
+            return !is_card(model) && !is_sportster(model) && (rom_size == COURIER_ROM_SIZE) && ((rom[0x77ffe] & rom[0x77fff]) != 0xff) && (rom[0x7fff0] != 0xff);
         };
         if ((++rom_still < 5000) && !(now && finished()))
             return;
@@ -1657,6 +1685,28 @@ struct courier_board_t {
         }
     }
 
+    /* The Voice Sportsters' microphone, for the next millisecond. */
+    void listen()
+    {
+        speaking = microphone.size() >= (speaking ? size_t(BLOCK) : MICROPHONE_LAG);
+        if (!speaking)
+            return;
+        int16_t samples[BLOCK];
+        std::copy_n(microphone.begin(), BLOCK, samples);
+        microphone.erase(microphone.begin(), microphone.begin() + BLOCK);
+        courier_voice_write(modem, samples, BLOCK);
+    }
+
+    /* And their earpiece, or speakers in its place. Some of what the loudspeaker plays is
+       on both. */
+    void add_earpiece(int16_t *sound, size_t samples)
+    {
+        int16_t earpiece[BLOCK] {};
+
+        if (courier_voice_read(modem, earpiece, BLOCK) && std::all_of(sound, sound + samples, [](int16_t s) { return s == 0; }))
+            std::copy_n(earpiece, samples, sound);
+    }
+
     void millisecond(const std::vector<uint8_t> &records)
     {
         int16_t said[BLOCK] {};
@@ -1684,6 +1734,8 @@ struct courier_board_t {
             courier_line_write(modem, heard, BLOCK);
             courier_set_ring(modem, ringing);
         }
+        if (model == COURIER_MODEL_SPORTSTER_VOICE)
+            listen();
         courier_run(modem, 1000);
         if (!failed) {
             courier_stats_t stats;
@@ -1694,6 +1746,8 @@ struct courier_board_t {
         }
         courier_line_read(modem, said, BLOCK);
         const size_t samples = courier_speaker_read(modem, sound, BLOCK);
+        if (model == COURIER_MODEL_SPORTSTER_VOICE)
+            add_earpiece(sound, samples);
         const size_t bytes   = courier_read(modem, data, sizeof(data));
         if (isdn)
             step_isdn();
@@ -1879,20 +1933,20 @@ courier_board_open(const char *firmware, const char *nvr_name, int internal, uns
 
     if (rom.empty() || dsp.empty() || (model < 0))
         return nullptr;
-    if (settings.empty()) {
+    if (settings.empty() && !is_sportster(model)) { /* which has its own for a new modem */
         settings.resize(settings_size);
         courier_settings_factory(settings.data(), settings.size());
     }
 
     /* Firmware without that country would not obey any command. */
     char country[COURIER_COUNTRY_LENGTH + 1] = "";
-    if ((model != COURIER_MODEL_IMODEM) && (model != COURIER_MODEL_HST) && !is_card(model) &&
+    if ((model != COURIER_MODEL_IMODEM) && (model != COURIER_MODEL_HST) && !is_card(model) && !is_sportster(model) &&
         courier_rom_country(rom.data(), rom.size(), courier_settings_get(settings.data(), settings.size(), "COUNTRY"), country)) {
         courier_settings_set_country(settings.data(), settings.size(), rom.data(), rom.size(), 0);
         courier_rom_country(rom.data(), rom.size(), 0, country);
     }
 
-    courier_t *modem = courier_new(rom.data(), rom.size(), dsp.data(), dsp.size(), settings.data(),
+    courier_t *modem = courier_new(rom.data(), rom.size(), dsp.data(), dsp.size(), settings.empty() ? nullptr : settings.data(),
                                    internal ? COURIER_BOARD_INTERNAL : COURIER_BOARD_EXTERNAL);
     if (modem == nullptr)
         return nullptr;
@@ -1904,7 +1958,7 @@ courier_board_open(const char *firmware, const char *nvr_name, int internal, uns
     board->phone.fitted = cellular;
     board->modem = modem;
     board->path  = nvr_path(const_cast<char *>(nvr_name));
-    board->saved = settings;
+    board->saved.assign(courier_settings(modem), courier_settings(modem) + settings_size);
     board->rom_path = nvr_path(const_cast<char *>(updated_name(nvr_name, firmware).c_str()));
     board->rom_size = rom.size();
     board->model    = model;

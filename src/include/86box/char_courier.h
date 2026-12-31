@@ -26,6 +26,10 @@
 /* The internal Sportster Vi, which has the Courier's signal processor. */
 #define SPORTSTER_VI_ROM "roms/modem/sportster/vi33600.bin"
 
+/* The external Sportsters have one processor, as the Megahertz cards do. In the fax modems
+   it has a larger ROM, and in the voice modems that of the cards. */
+#define SPORTSTER_ROM_DSP "roms/modem/sportster/tms320c5x.bin"
+
 /* And beside the processors of the 1991 HST, in two chips: the low bytes and the high ones. */
 #define COURIER_HST_ROM_DSP_LOW  "roms/modem/courier/dsp0529_lo.bin"
 #define COURIER_HST_ROM_DSP_HIGH "roms/modem/courier/dsp0529_hi.bin"
@@ -54,6 +58,8 @@ enum {
 #define COURIER_LAMPS_ONLINE 0x8000
 /* It has the I-modem's panel. */
 #define COURIER_LAMPS_ISDN   0x10000
+/* And with this one, that of an external Sportster. */
+#define COURIER_LAMPS_SPORTSTER 0x20000
 
 /* And from this bit up, how its account with a SIP server is. */
 #define COURIER_LAMPS_ACCOUNT 20
@@ -182,6 +188,44 @@ enum {
     COURIER_CHECK("sw_factory", "Start with factory settings"),                                \
     COURIER_CHECK("sw_dumb", "Ignore AT commands"),                                            \
     COURIER_CHECK("sw_carrier", "Always show a carrier")
+
+/* The versions of the external Sportsters, each for a modem of its own. Those whose
+   names here start so do not look at their switches. */
+#define SPORTSTER_56K   "56k_"
+#define SPORTSTER_VOICE "voice_"
+
+#define SPORTSTER_FIRMWARE(text, id, file, bytes, dsp)                                         \
+    { .name = text, .internal_name = id, .bios_type = BIOS_NORMAL, .files_no = 2,              \
+      .size = bytes, .files = { "roms/modem/sportster/" file, dsp, "" } }
+
+#define SPORTSTER_FIRMWARE_CONFIG                                                              \
+    { .name = "firmware", .description = "Model", .type = CONFIG_BIOS,                         \
+      .default_string = "839_v4_11_3",                                                         \
+      .bios = {                                                                                \
+          SPORTSTER_FIRMWARE("33600 Fax, firmware 4.3.179", "839_v4_3_179", "fax33600_4_3_179.bin", 262144, SPORTSTER_ROM_DSP), \
+          SPORTSTER_FIRMWARE("33600 Fax, firmware 4.11.3", "839_v4_11_3", "fax33600_4_11_3.bin", 262144, SPORTSTER_ROM_DSP), \
+          SPORTSTER_FIRMWARE("33600 Fax, firmware 5.6.1", "839_v5_6_1", "fax33600_5_6_1.bin", 262144, SPORTSTER_ROM_DSP), \
+          SPORTSTER_FIRMWARE("56K Fax, V.90 and x2, firmware 5.11.2", "5686_v5_11_2", "fax56k_5_11_2.bin", 262144, SPORTSTER_ROM_DSP), \
+          SPORTSTER_FIRMWARE("56K Fax, V.90 and x2, firmware 11.1.17", SPORTSTER_56K "v11_1_17", "fax56k_11_1_17.bin", 524288, SPORTSTER_ROM_DSP), \
+          SPORTSTER_FIRMWARE("Voice 56000, x2, firmware 10.1.29", SPORTSTER_VOICE "v10_1_29", "voice56k_10_1_29.bin", 524288, MEGAHERTZ_ROM_DSP), \
+          SPORTSTER_FIRMWARE("56K Voice, V.90, firmware 12.1.0", SPORTSTER_VOICE "v12_1_0", "voice56k_12_1_0.bin", 524288, MEGAHERTZ_ROM_DSP), \
+          { .files_no = 0 } } }
+
+/* The voice modems have a socket for one. Their loudspeaker and earpiece are always heard. */
+#define SPORTSTER_CONFIG_MICROPHONE                                                            \
+    COURIER_CHECK("microphone", "Sound input as microphone")
+
+/* It has eight switches, and is sold with 5 on. */
+#define SPORTSTER_CONFIG_SWITCHES                                                              \
+    { .name = "", .description = "Option switches", .type = CONFIG_GROUP },                    \
+    COURIER_CHECK("sw_dtr", "Ignore DTR"),                                                     \
+    COURIER_CHECK("sw_numeric", "Result codes as numbers"),                                    \
+    COURIER_CHECK("sw_quiet", "No result codes"),                                              \
+    COURIER_CHECK("sw_noecho", "Do not echo commands"),                                        \
+    { .name = "sw_noanswer", .description = "Do not answer calls", .type = CONFIG_BINARY, .default_int = 1 }, \
+    COURIER_CHECK("sw_carrier", "Always show a carrier"),                                      \
+    COURIER_CHECK("sw_factory", "Start with factory settings"),                                \
+    COURIER_CHECK("sw_dumb", "Ignore AT commands")
 
 /* The parts that any modem has, whatever the model. */
 #define COURIER_CONFIG_LINE                                                                    \

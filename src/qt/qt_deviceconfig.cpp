@@ -820,7 +820,25 @@ DeviceConfig::ConfigureDevice(const _device_ *device, int instance, Settings *se
         dc.ui->formLayout->insertRow(0, tr("Model").append(Preferences::labelColon()), model);
     }
 
-    if (is_courier || (device == &char_courier_hst_com_device) || (device == &xj5560_device) || (device == &xj1560_device)
+    if (device == &char_sportster_com_device) {
+        auto      *firmware = dc.findChild<QComboBox *>("firmware");
+        const auto update   = [&dc, firmware, config] {
+            const char *id    = config->bios[firmware->currentData().toInt()].internal_name;
+            const bool  looks = strncmp(id, SPORTSTER_56K, strlen(SPORTSTER_56K)) && strncmp(id, SPORTSTER_VOICE, strlen(SPORTSTER_VOICE));
+
+            for (const char *name : { "sw_dtr", "sw_numeric", "sw_quiet", "sw_noecho", "sw_noanswer", "sw_carrier", "sw_factory", "sw_dumb" })
+                if (auto *widget = dc.findChild<QWidget *>(name))
+                    widget->setEnabled(looks);
+            if (auto *widget = dc.findChild<QWidget *>("microphone"))
+                widget->setEnabled(!strncmp(id, SPORTSTER_VOICE, strlen(SPORTSTER_VOICE)));
+        };
+        if (firmware) {
+            connect(firmware, QOverload<int>::of(&QComboBox::currentIndexChanged), &dc, update);
+            update();
+        }
+    }
+
+    if (is_courier || (device == &char_sportster_com_device) || (device == &char_courier_hst_com_device) || (device == &xj5560_device) || (device == &xj1560_device)
         || (device == &ibm56k_device)) {
         /* Which of the options count depends on the line. */
         auto      *line   = dc.findChild<QComboBox *>("line"); /* The rule above the buttons has this name too. */

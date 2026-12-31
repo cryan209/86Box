@@ -16,11 +16,13 @@
  *          EEPROM: it offers the standard COM port assignments, as the
  *          Courier I-Modem's does.
  *
- *          The Sportster Vi, the other choice of firmware, has no Plug and Play here.
- *          How the real one gets its address and interrupt has not been seen,
- *          so they are settings, as jumpers would be. It is a data and fax
- *          modem: its handset and speakerphone are not emulated, since the
- *          ROM of the signal processor behind them has not been dumped.
+ *          The Sportster Vi, the other choice of firmware, was sold as the
+ *          Sportster Vi 28.8 DSVD until an update gave it 33600. It has no
+ *          Plug and Play, but two blocks of jumpers, for the address (JP1)
+ *          and the interrupt (JP2), which are settings here. It has no option
+ *          switches. It is a data and fax modem: its handset is not emulated,
+ *          since the ROM of the signal processor behind it has not been
+ *          dumped.
  *
  * Authors: Cryan209
  *
